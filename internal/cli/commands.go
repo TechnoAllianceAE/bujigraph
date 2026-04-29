@@ -3,13 +3,18 @@ package cli
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/spf13/cobra"
 
 	"context"
+
+	"encoding/json"
+	"time"
 
 	"github.com/TechnoAllianceAE/bujigraph/internal/build"
 	"github.com/TechnoAllianceAE/bujigraph/internal/cache"
@@ -19,6 +24,9 @@ import (
 	"github.com/TechnoAllianceAE/bujigraph/internal/hooks"
 	"github.com/TechnoAllianceAE/bujigraph/internal/ingest"
 	"github.com/TechnoAllianceAE/bujigraph/internal/llm"
+	"github.com/TechnoAllianceAE/bujigraph/internal/serve"
+	"github.com/TechnoAllianceAE/bujigraph/internal/watch"
+	"github.com/TechnoAllianceAE/bujigraph/internal/wiki"
 	"github.com/TechnoAllianceAE/bujigraph/pkg/graph"
 )
 
@@ -229,28 +237,112 @@ func runPipeline(path string, opts *runOpts) error {
 }
 
 func newUpdateCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "update",
-		Short: "Incremental refresh — only re-process changed files",
+	opts := &runOpts{}
+	cmd := &cobra.Command{
+		Use:   "update [path]",
+		Short: "Incremental refresh — re-process only changed files (cache hits skip work)",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("update not yet implemented")
+			path := "."
+			if len(args) == 1 {
+				path = args[0]
+			}
+			return runPipeline(path, opts)
 		},
 	}
+	cmd.Flags().StringVar(&opts.out, "out", "bujigraph-out", "output directory")
+	cmd.Flags().IntVar(&opts.workers, "workers", 0, "parallel workers (0 = NumCPU)")
+	cmd.Flags().BoolVar(&opts.noLLM, "no-llm", false, "skip LLM extraction")
+	cmd.Flags().StringVar(&opts.llmModel, "llm-model", "", "Anthropic model id")
+	cmd.Flags().BoolVar(&opts.noCluster, "no-cluster", false, "skip community detection")
+	cmd.Flags().BoolVar(&opts.noHTML, "no-html", false, "skip graph.html")
+	cmd.Flags().BoolVar(&opts.noReport, "no-report", false, "skip GRAPH_REPORT.md")
+	return cmd
 }
 
 func newCloneCmd() *cobra.Command {
 	var branch, out string
+	opts := &runOpts{}
 	cmd := &cobra.Command{
 		Use:   "clone <github-url>",
 		Short: "Clone a public GitHub repo and graph it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("clone not yet implemented: url=%s branch=%s out=%s", args[0], branch, out)
+			repoDir, err := cloneRepo(args[0], branch)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "cloned to %s\n", repoDir)
+			if out != "" {
+				opts.out = out
+			} else if opts.out == "" {
+				opts.out = "bujigraph-out"
+			}
+			return runPipeline(repoDir, opts)
 		},
 	}
 	cmd.Flags().StringVar(&branch, "branch", "", "git branch")
-	cmd.Flags().StringVar(&out, "out", "", "output directory override")
+	cmd.Flags().StringVar(&out, "out", "", "output dir override (default <repo>/bujigraph-out)")
+	cmd.Flags().BoolVar(&opts.noLLM, "no-llm", false, "skip LLM extraction")
+	cmd.Flags().StringVar(&opts.llmModel, "llm-model", "", "Anthropic model id")
 	return cmd
+}
+
+func cloneRepo(url, branch string) (string, error) {
+	owner, repo, err := parseGitHubURL(url)
+	if err != nil {
+		return "", err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dest := filepath.Join(home, ".bujigraph", "repos", owner, repo)
+	if _, err := os.Stat(filepath.Join(dest, ".git")); err == nil {
+		fmt.Fprintf(os.Stderr, "repo exists at %s, pulling…\n", dest)
+		if err := runGit(dest, "pull", "--ff-only"); err != nil {
+			return "", err
+		}
+		return dest, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return "", err
+	}
+	args := []string{"clone", "--depth", "1"}
+	if branch != "" {
+		args = append(args, "--branch", branch)
+	}
+	args = append(args, url, dest)
+	if err := runGit("", args...); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+func execCmd(name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
+
+func runGit(dir string, args ...string) error {
+	cmd := execCmd("git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func parseGitHubURL(u string) (owner, repo string, err error) {
+	s := strings.TrimSuffix(u, ".git")
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	s = strings.TrimPrefix(s, "git@")
+	s = strings.TrimPrefix(s, "github.com:")
+	s = strings.TrimPrefix(s, "github.com/")
+	parts := strings.Split(s, "/")
+	if len(parts) < 2 {
+		return "", "", fmt.Errorf("not a github URL: %s", u)
+	}
+	return parts[0], parts[1], nil
 }
 
 func newMergeCmd() *cobra.Command {
@@ -298,34 +390,67 @@ func newInstallCmd() *cobra.Command {
 
 func newServeCmd() *cobra.Command {
 	var port int
+	var out string
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Local viz server",
+		Short: "Local viz server — serves graph.html + graph.json",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("serve not yet implemented: port=%d", port)
+			return serve.Serve(out, port)
 		},
 	}
 	cmd.Flags().IntVar(&port, "port", 8765, "listen port")
+	cmd.Flags().StringVar(&out, "out", "bujigraph-out", "output dir to serve")
 	return cmd
 }
 
 func newWatchCmd() *cobra.Command {
-	return &cobra.Command{
+	opts := &runOpts{}
+	var debounceMs int
+	cmd := &cobra.Command{
 		Use:   "watch [path]",
-		Short: "Auto-refresh graph on file changes",
+		Short: "Auto-refresh graph on file changes (fsnotify)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("watch not yet implemented")
+			path := "."
+			if len(args) == 1 {
+				path = args[0]
+			}
+			return watch.Watch(path, time.Duration(debounceMs)*time.Millisecond, func(p string) error {
+				return runPipeline(p, opts)
+			})
 		},
 	}
+	cmd.Flags().StringVar(&opts.out, "out", "bujigraph-out", "output directory")
+	cmd.Flags().BoolVar(&opts.noLLM, "no-llm", true, "skip LLM extraction (default true for watch — too costly)")
+	cmd.Flags().BoolVar(&opts.noCluster, "no-cluster", false, "skip community detection")
+	cmd.Flags().BoolVar(&opts.noHTML, "no-html", false, "skip graph.html")
+	cmd.Flags().BoolVar(&opts.noReport, "no-report", false, "skip GRAPH_REPORT.md")
+	cmd.Flags().IntVar(&debounceMs, "debounce", 750, "debounce window in milliseconds")
+	return cmd
 }
 
 func newWikiCmd() *cobra.Command {
-	return &cobra.Command{
+	var out, in string
+	cmd := &cobra.Command{
 		Use:   "wiki",
-		Short: "Export graph as a markdown wiki",
+		Short: "Export graph as a markdown wiki (one page per community)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("wiki not yet implemented")
+			b, err := os.ReadFile(in)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", in, err)
+			}
+			var g graph.Graph
+			if err := json.Unmarshal(b, &g); err != nil {
+				return err
+			}
+			if err := wiki.Write(&g, out); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "wrote wiki to %s\n", out)
+			return nil
 		},
 	}
+	cmd.Flags().StringVar(&in, "in", "bujigraph-out/graph.json", "input graph.json")
+	cmd.Flags().StringVar(&out, "out", "bujigraph-out/wiki", "output directory")
+	return cmd
 }

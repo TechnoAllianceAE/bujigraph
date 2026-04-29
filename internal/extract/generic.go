@@ -7,9 +7,16 @@ import (
 	sitter "github.com/smacker/go-tree-sitter"
 	tsc "github.com/smacker/go-tree-sitter/c"
 	tscpp "github.com/smacker/go-tree-sitter/cpp"
+	tscs "github.com/smacker/go-tree-sitter/csharp"
+	tselixir "github.com/smacker/go-tree-sitter/elixir"
 	tsjava "github.com/smacker/go-tree-sitter/java"
+	tskt "github.com/smacker/go-tree-sitter/kotlin"
+	tslua "github.com/smacker/go-tree-sitter/lua"
+	tsphp "github.com/smacker/go-tree-sitter/php"
 	tsrb "github.com/smacker/go-tree-sitter/ruby"
 	tsrust "github.com/smacker/go-tree-sitter/rust"
+	tsscala "github.com/smacker/go-tree-sitter/scala"
+	tsswift "github.com/smacker/go-tree-sitter/swift"
 
 	"github.com/TechnoAllianceAE/bujigraph/internal/ingest"
 	"github.com/TechnoAllianceAE/bujigraph/pkg/graph"
@@ -76,6 +83,69 @@ func init() {
 		funcNode:   []string{"function_definition"},
 		importNode: []string{"preproc_include"},
 		nameField:  "name",
+	}})
+	Register(&genericExtractor{s: genericSpec{
+		lang:       "csharp",
+		grammar:    tscs.GetLanguage(),
+		classKind:  "class",
+		classNode:  []string{"class_declaration", "interface_declaration", "struct_declaration", "enum_declaration", "record_declaration"},
+		funcNode:   []string{"method_declaration", "constructor_declaration"},
+		importNode: []string{"using_directive"},
+		nameField:  "name",
+	}})
+	Register(&genericExtractor{s: genericSpec{
+		lang:       "kotlin",
+		grammar:    tskt.GetLanguage(),
+		classKind:  "class",
+		classNode:  []string{"class_declaration", "object_declaration"},
+		funcNode:   []string{"function_declaration"},
+		importNode: []string{"import_header"},
+		nameField:  "",
+	}})
+	Register(&genericExtractor{s: genericSpec{
+		lang:       "scala",
+		grammar:    tsscala.GetLanguage(),
+		classKind:  "class",
+		classNode:  []string{"class_definition", "object_definition", "trait_definition"},
+		funcNode:   []string{"function_definition"},
+		importNode: []string{"import_declaration"},
+		nameField:  "name",
+	}})
+	Register(&genericExtractor{s: genericSpec{
+		lang:       "php",
+		grammar:    tsphp.GetLanguage(),
+		classKind:  "class",
+		classNode:  []string{"class_declaration", "interface_declaration", "trait_declaration"},
+		funcNode:   []string{"function_definition", "method_declaration"},
+		importNode: []string{"namespace_use_declaration"},
+		nameField:  "name",
+	}})
+	Register(&genericExtractor{s: genericSpec{
+		lang:       "swift",
+		grammar:    tsswift.GetLanguage(),
+		classKind:  "class",
+		classNode:  []string{"class_declaration", "protocol_declaration"},
+		funcNode:   []string{"function_declaration"},
+		importNode: []string{"import_declaration"},
+		nameField:  "name",
+	}})
+	Register(&genericExtractor{s: genericSpec{
+		lang:       "lua",
+		grammar:    tslua.GetLanguage(),
+		classKind:  "class",
+		classNode:  []string{},
+		funcNode:   []string{"function_declaration", "local_function"},
+		importNode: []string{},
+		nameField:  "name",
+	}})
+	Register(&genericExtractor{s: genericSpec{
+		lang:       "elixir",
+		grammar:    tselixir.GetLanguage(),
+		classKind:  "module",
+		classNode:  []string{},
+		funcNode:   []string{},
+		importNode: []string{},
+		nameField:  "",
 	}})
 }
 
