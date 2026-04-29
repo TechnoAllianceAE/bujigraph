@@ -24,6 +24,10 @@ type WalkOpts struct {
 	LangFilter  []string
 }
 
+// RegisterLang adds an extension → language mapping. Called from init() in
+// extractor packages (e.g. markdown) to make non-code files visible to Walk.
+func RegisterLang(ext, lang string) { langByExt[ext] = lang }
+
 var langByExt = map[string]string{
 	".go":   "go",
 	".py":   "python",
