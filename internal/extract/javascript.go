@@ -6,8 +6,8 @@ import (
 
 	sitter "github.com/smacker/go-tree-sitter"
 	tsjs "github.com/smacker/go-tree-sitter/javascript"
-	tsts "github.com/smacker/go-tree-sitter/typescript/typescript"
 	tstsx "github.com/smacker/go-tree-sitter/typescript/tsx"
+	tsts "github.com/smacker/go-tree-sitter/typescript/typescript"
 
 	"github.com/TechnoAllianceAE/bujigraph/internal/ingest"
 	"github.com/TechnoAllianceAE/bujigraph/pkg/graph"
@@ -50,6 +50,15 @@ func (j *jsTsExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []grap
 	}}
 	var edges []graph.Edge
 
+	// defs: name → node id, for same-file call resolution.
+	defs := map[string]string{}
+
+	addDef := func(name, id string) {
+		if name != "" && defs[name] == "" {
+			defs[name] = id
+		}
+	}
+
 	walk(root, src, func(n *sitter.Node) {
 		switch n.Type() {
 		case "function_declaration", "generator_function_declaration":
@@ -65,6 +74,38 @@ func (j *jsTsExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []grap
 				EndLine:    int(n.EndPoint().Row) + 1,
 			})
 			edges = append(edges, graph.Edge{From: fileID, To: id, Relation: "defines", Kind: graph.Extracted})
+			addDef(name, id)
+
+		case "lexical_declaration", "variable_declaration":
+			for i := 0; i < int(n.NamedChildCount()); i++ {
+				vd := n.NamedChild(i)
+				if vd.Type() != "variable_declarator" {
+					continue
+				}
+				name := childText(vd, "name", src)
+				if name == "" {
+					continue
+				}
+				val := vd.ChildByFieldName("value")
+				if val == nil {
+					continue
+				}
+				vt := val.Type()
+				if vt != "arrow_function" && vt != "function_expression" && vt != "function" {
+					continue
+				}
+				id := nodeID("function", f.RelPath, name)
+				nodes = append(nodes, graph.Node{
+					ID: id, Label: name, Type: "function",
+					SourceFile: f.RelPath,
+					StartLine:  int(vd.StartPoint().Row) + 1,
+					EndLine:    int(vd.EndPoint().Row) + 1,
+					Attrs:      map[string]any{"kind": "arrow"},
+				})
+				edges = append(edges, graph.Edge{From: fileID, To: id, Relation: "defines", Kind: graph.Extracted})
+				addDef(name, id)
+			}
+
 		case "class_declaration":
 			name := childText(n, "name", src)
 			if name == "" {
@@ -78,6 +119,8 @@ func (j *jsTsExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []grap
 				EndLine:    int(n.EndPoint().Row) + 1,
 			})
 			edges = append(edges, graph.Edge{From: fileID, To: id, Relation: "defines", Kind: graph.Extracted})
+			addDef(name, id)
+
 			body := n.ChildByFieldName("body")
 			if body != nil {
 				for i := 0; i < int(body.NamedChildCount()); i++ {
@@ -96,9 +139,11 @@ func (j *jsTsExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []grap
 						StartLine:  int(m.StartPoint().Row) + 1,
 						EndLine:    int(m.EndPoint().Row) + 1,
 					})
-					edges = append(edges, graph.Edge{From: id, To: mid, Relation: "defines", Kind: graph.Extracted})
+					edges = append(edges, graph.Edge{From: id, To: mid, Relation: "method", Kind: graph.Extracted})
+					addDef(mname, mid)
 				}
 			}
+
 		case "interface_declaration":
 			name := childText(n, "name", src)
 			if name == "" {
@@ -112,6 +157,8 @@ func (j *jsTsExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []grap
 				EndLine:    int(n.EndPoint().Row) + 1,
 			})
 			edges = append(edges, graph.Edge{From: fileID, To: id, Relation: "defines", Kind: graph.Extracted})
+			addDef(name, id)
+
 		case "type_alias_declaration":
 			name := childText(n, "name", src)
 			if name == "" {
@@ -125,18 +172,98 @@ func (j *jsTsExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []grap
 				EndLine:    int(n.EndPoint().Row) + 1,
 			})
 			edges = append(edges, graph.Edge{From: fileID, To: id, Relation: "defines", Kind: graph.Extracted})
+			addDef(name, id)
+
 		case "import_statement":
-			src := jsImportSource(n, src)
-			if src == "" {
+			impSrc := jsImportSource(n, src)
+			if impSrc == "" {
 				return
 			}
-			id := nodeID("import", "", src)
-			nodes = append(nodes, graph.Node{ID: id, Label: src, Type: "import"})
+			id := nodeID("import", "", impSrc)
+			nodes = append(nodes, graph.Node{ID: id, Label: impSrc, Type: "import"})
 			edges = append(edges, graph.Edge{From: fileID, To: id, Relation: "imports", Kind: graph.Extracted})
 		}
 	})
 
+	// Second pass: call edges. Resolve callee against same-file defs.
+	walk(root, src, func(n *sitter.Node) {
+		if n.Type() != "call_expression" {
+			return
+		}
+		fn := n.ChildByFieldName("function")
+		if fn == nil {
+			return
+		}
+		var callee string
+		switch fn.Type() {
+		case "identifier":
+			callee = fn.Content(src)
+		case "member_expression":
+			prop := fn.ChildByFieldName("property")
+			if prop != nil {
+				callee = prop.Content(src)
+			}
+		default:
+			return
+		}
+		toID, ok := defs[callee]
+		if !ok {
+			return
+		}
+		fromID := enclosingDefID(n, src, f, defs)
+		if fromID == "" {
+			fromID = fileID
+		}
+		if fromID == toID {
+			return
+		}
+		edges = append(edges, graph.Edge{
+			From: fromID, To: toID, Relation: "calls", Kind: graph.Extracted,
+		})
+	})
+
 	return nodes, edges, nil
+}
+
+// enclosingDefID walks up from a call site to find the nearest function/method/
+// class declaration whose id is in defs, returning that id.
+func enclosingDefID(n *sitter.Node, src []byte, f ingest.File, defs map[string]string) string {
+	for cur := n.Parent(); cur != nil; cur = cur.Parent() {
+		switch cur.Type() {
+		case "function_declaration", "generator_function_declaration":
+			if name := childText(cur, "name", src); name != "" {
+				if id, ok := defs[name]; ok {
+					return id
+				}
+			}
+		case "method_definition":
+			class := nearestClass(cur, src)
+			if name := childText(cur, "name", src); name != "" && class != "" {
+				if id, ok := defs[class+"."+name]; ok {
+					return id
+				}
+				if id, ok := defs[name]; ok {
+					return id
+				}
+			}
+		case "variable_declarator":
+			if name := childText(cur, "name", src); name != "" {
+				if id, ok := defs[name]; ok {
+					return id
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func nearestClass(n *sitter.Node, src []byte) string {
+	for cur := n.Parent(); cur != nil; cur = cur.Parent() {
+		if cur.Type() == "class_declaration" {
+			return childText(cur, "name", src)
+		}
+	}
+	return ""
 }
 
 func jsImportSource(n *sitter.Node, src []byte) string {

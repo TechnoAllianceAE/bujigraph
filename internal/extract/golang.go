@@ -40,6 +40,13 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 	}}
 	var edges []graph.Edge
 
+	defs := map[string]string{}
+	addDef := func(name, id string) {
+		if name != "" && defs[name] == "" {
+			defs[name] = id
+		}
+	}
+
 	pkgID := ""
 	if pkg != "" {
 		pkgID = nodeID("package", pkg, "")
@@ -79,6 +86,7 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 				Relation: "defines",
 				Kind:     graph.Extracted,
 			})
+			addDef(name, id)
 		case "method_declaration":
 			name := childText(n, "name", src)
 			recv := receiverType(n, src)
@@ -108,11 +116,15 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 			if recv != "" {
 				typeID := nodeID("type", f.RelPath, recv)
 				edges = append(edges, graph.Edge{
-					From:     id,
-					To:       typeID,
-					Relation: "method_of",
+					From:     typeID,
+					To:       id,
+					Relation: "method",
 					Kind:     graph.Extracted,
 				})
+			}
+			addDef(name, id)
+			if recv != "" {
+				addDef(recv+"."+name, id)
 			}
 		case "type_declaration":
 			for i := 0; i < int(n.NamedChildCount()); i++ {
@@ -148,6 +160,7 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 					Relation: "defines",
 					Kind:     graph.Extracted,
 				})
+				addDef(name, id)
 			}
 		case "import_spec":
 			path := importPath(n, src)
@@ -169,7 +182,65 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 		}
 	})
 
+	walk(root, src, func(n *sitter.Node) {
+		if n.Type() != "call_expression" {
+			return
+		}
+		fn := n.ChildByFieldName("function")
+		if fn == nil {
+			return
+		}
+		var callee string
+		switch fn.Type() {
+		case "identifier":
+			callee = fn.Content(src)
+		case "selector_expression":
+			fld := fn.ChildByFieldName("field")
+			if fld != nil {
+				callee = fld.Content(src)
+			}
+		default:
+			return
+		}
+		toID, ok := defs[callee]
+		if !ok {
+			return
+		}
+		fromID := goEnclosingDef(n, src, defs)
+		if fromID == "" {
+			fromID = fileID
+		}
+		if fromID == toID {
+			return
+		}
+		edges = append(edges, graph.Edge{
+			From: fromID, To: toID, Relation: "calls", Kind: graph.Extracted,
+		})
+	})
+
 	return nodes, edges, nil
+}
+
+func goEnclosingDef(n *sitter.Node, src []byte, defs map[string]string) string {
+	for cur := n.Parent(); cur != nil; cur = cur.Parent() {
+		switch cur.Type() {
+		case "function_declaration":
+			if name := childText(cur, "name", src); name != "" {
+				if id, ok := defs[name]; ok {
+					return id
+				}
+			}
+		case "method_declaration":
+			name := childText(cur, "name", src)
+			if name == "" {
+				continue
+			}
+			if id, ok := defs[name]; ok {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
 func findPackage(root *sitter.Node, src []byte) string {

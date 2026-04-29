@@ -37,13 +37,14 @@ func (p *pyExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 	}}
 	var edges []graph.Edge
 
+	defs := map[string]string{}
 	for i := 0; i < int(root.NamedChildCount()); i++ {
 		c := root.NamedChild(i)
 		switch c.Type() {
 		case "function_definition":
-			emitPyFunc(c, src, f, fileID, "", &nodes, &edges)
+			emitPyFunc(c, src, f, fileID, "", &nodes, &edges, defs)
 		case "class_definition":
-			emitPyClass(c, src, f, fileID, &nodes, &edges)
+			emitPyClass(c, src, f, fileID, &nodes, &edges, defs)
 		case "import_statement", "import_from_statement":
 			emitPyImport(c, src, fileID, &nodes, &edges)
 		case "decorated_definition":
@@ -53,25 +54,97 @@ func (p *pyExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 			}
 			switch def.Type() {
 			case "function_definition":
-				emitPyFunc(def, src, f, fileID, "", &nodes, &edges)
+				emitPyFunc(def, src, f, fileID, "", &nodes, &edges, defs)
 			case "class_definition":
-				emitPyClass(def, src, f, fileID, &nodes, &edges)
+				emitPyClass(def, src, f, fileID, &nodes, &edges, defs)
 			}
 		}
 	}
+
+	// call edges (same-file resolution)
+	walkPy(root, func(n *sitter.Node) {
+		if n.Type() != "call" {
+			return
+		}
+		fn := n.ChildByFieldName("function")
+		if fn == nil {
+			return
+		}
+		var callee string
+		switch fn.Type() {
+		case "identifier":
+			callee = fn.Content(src)
+		case "attribute":
+			attr := fn.ChildByFieldName("attribute")
+			if attr != nil {
+				callee = attr.Content(src)
+			}
+		default:
+			return
+		}
+		toID, ok := defs[callee]
+		if !ok {
+			return
+		}
+		fromID := pyEnclosingDef(n, src, defs)
+		if fromID == "" {
+			fromID = fileID
+		}
+		if fromID == toID {
+			return
+		}
+		edges = append(edges, graph.Edge{
+			From: fromID, To: toID, Relation: "calls", Kind: graph.Extracted,
+		})
+	})
 	return nodes, edges, nil
 }
 
-func emitPyFunc(n *sitter.Node, src []byte, f ingest.File, parent, owner string, nodes *[]graph.Node, edges *[]graph.Edge) {
+func walkPy(n *sitter.Node, fn func(*sitter.Node)) {
+	fn(n)
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		walkPy(n.NamedChild(i), fn)
+	}
+}
+
+func pyEnclosingDef(n *sitter.Node, src []byte, defs map[string]string) string {
+	var cls string
+	for cur := n.Parent(); cur != nil; cur = cur.Parent() {
+		switch cur.Type() {
+		case "class_definition":
+			if cls == "" {
+				cls = childText(cur, "name", src)
+			}
+		case "function_definition":
+			name := childText(cur, "name", src)
+			if name == "" {
+				continue
+			}
+			if cls != "" {
+				if id, ok := defs[cls+"."+name]; ok {
+					return id
+				}
+			}
+			if id, ok := defs[name]; ok {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+func emitPyFunc(n *sitter.Node, src []byte, f ingest.File, parent, owner string, nodes *[]graph.Node, edges *[]graph.Edge, defs map[string]string) {
 	name := childText(n, "name", src)
 	if name == "" {
 		return
 	}
 	label := name
 	kind := "function"
+	relation := "defines"
 	if owner != "" {
 		label = owner + "." + name
 		kind = "method"
+		relation = "method"
 	}
 	id := nodeID(kind, f.RelPath, label)
 	*nodes = append(*nodes, graph.Node{
@@ -86,12 +159,20 @@ func emitPyFunc(n *sitter.Node, src []byte, f ingest.File, parent, owner string,
 	*edges = append(*edges, graph.Edge{
 		From:     parent,
 		To:       id,
-		Relation: "defines",
+		Relation: relation,
 		Kind:     graph.Extracted,
 	})
+	if defs != nil {
+		if defs[name] == "" {
+			defs[name] = id
+		}
+		if owner != "" {
+			defs[owner+"."+name] = id
+		}
+	}
 }
 
-func emitPyClass(n *sitter.Node, src []byte, f ingest.File, fileID string, nodes *[]graph.Node, edges *[]graph.Edge) {
+func emitPyClass(n *sitter.Node, src []byte, f ingest.File, fileID string, nodes *[]graph.Node, edges *[]graph.Edge, defs map[string]string) {
 	name := childText(n, "name", src)
 	if name == "" {
 		return
@@ -107,6 +188,9 @@ func emitPyClass(n *sitter.Node, src []byte, f ingest.File, fileID string, nodes
 		Attrs:      map[string]any{"docstring": pyDocstring(n, src)},
 	})
 	*edges = append(*edges, graph.Edge{From: fileID, To: id, Relation: "defines", Kind: graph.Extracted})
+	if defs != nil && defs[name] == "" {
+		defs[name] = id
+	}
 
 	if sup := n.ChildByFieldName("superclasses"); sup != nil {
 		for i := 0; i < int(sup.NamedChildCount()); i++ {
@@ -128,11 +212,11 @@ func emitPyClass(n *sitter.Node, src []byte, f ingest.File, fileID string, nodes
 		c := body.NamedChild(i)
 		switch c.Type() {
 		case "function_definition":
-			emitPyFunc(c, src, f, id, name, nodes, edges)
+			emitPyFunc(c, src, f, id, name, nodes, edges, defs)
 		case "decorated_definition":
 			def := c.ChildByFieldName("definition")
 			if def != nil && def.Type() == "function_definition" {
-				emitPyFunc(def, src, f, id, name, nodes, edges)
+				emitPyFunc(def, src, f, id, name, nodes, edges, defs)
 			}
 		}
 	}
