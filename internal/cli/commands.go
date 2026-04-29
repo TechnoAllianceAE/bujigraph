@@ -9,22 +9,30 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"context"
+
 	"github.com/TechnoAllianceAE/bujigraph/internal/build"
 	"github.com/TechnoAllianceAE/bujigraph/internal/cache"
+	"github.com/TechnoAllianceAE/bujigraph/internal/cluster"
 	"github.com/TechnoAllianceAE/bujigraph/internal/export"
 	"github.com/TechnoAllianceAE/bujigraph/internal/extract"
 	"github.com/TechnoAllianceAE/bujigraph/internal/hooks"
 	"github.com/TechnoAllianceAE/bujigraph/internal/ingest"
+	"github.com/TechnoAllianceAE/bujigraph/internal/llm"
 	"github.com/TechnoAllianceAE/bujigraph/pkg/graph"
 )
 
 type runOpts struct {
-	out      string
-	workers  int
-	noLLM    bool
-	maxFiles int
-	ignore   []string
-	langs    []string
+	out         string
+	workers     int
+	noLLM       bool
+	llmModel    string
+	maxFiles    int
+	ignore      []string
+	langs       []string
+	noCluster   bool
+	noHTML      bool
+	noReport    bool
 }
 
 func newRunCmd() *cobra.Command {
@@ -44,9 +52,13 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.out, "out", "bujigraph-out", "output directory")
 	cmd.Flags().IntVar(&opts.workers, "workers", 0, "parallel workers (0 = NumCPU)")
 	cmd.Flags().BoolVar(&opts.noLLM, "no-llm", false, "skip LLM extraction (AST only)")
+	cmd.Flags().StringVar(&opts.llmModel, "llm-model", "", "Anthropic model id (default: claude-haiku-4-5-20251001)")
 	cmd.Flags().IntVar(&opts.maxFiles, "max-files", 0, "limit files processed (0 = unlimited)")
 	cmd.Flags().StringSliceVar(&opts.ignore, "ignore", nil, "extra ignore patterns")
 	cmd.Flags().StringSliceVar(&opts.langs, "lang", nil, "restrict to specific languages")
+	cmd.Flags().BoolVar(&opts.noCluster, "no-cluster", false, "skip community detection")
+	cmd.Flags().BoolVar(&opts.noHTML, "no-html", false, "skip graph.html")
+	cmd.Flags().BoolVar(&opts.noReport, "no-report", false, "skip GRAPH_REPORT.md")
 	return cmd
 }
 
@@ -82,6 +94,16 @@ func runPipeline(path string, opts *runOpts) error {
 		hit   bool
 	}
 
+	var llmClient *llm.Client
+	if !opts.noLLM {
+		cl, err := llm.NewClient(opts.llmModel)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "LLM disabled: %v\n", err)
+		} else {
+			llmClient = cl
+		}
+	}
+
 	jobs := make(chan ingest.File)
 	results := make(chan result)
 	var wg sync.WaitGroup
@@ -90,31 +112,59 @@ func runPipeline(path string, opts *runOpts) error {
 		go func() {
 			defer wg.Done()
 			for f := range jobs {
-				ex, ok := extract.For(f.Lang)
-				if !ok {
-					results <- result{file: f}
-					continue
-				}
 				src, err := os.ReadFile(f.AbsPath)
 				if err != nil {
 					results <- result{file: f, err: err}
 					continue
 				}
 				sha := cache.Hash(src)
-				if e, ok := c.Get(cache.AST, sha); ok {
-					results <- result{file: f, nodes: e.Nodes, edges: e.Edges, hit: true}
+
+				if ex, ok := extract.For(f.Lang); ok {
+					if e, ok := c.Get(cache.AST, sha); ok {
+						results <- result{file: f, nodes: e.Nodes, edges: e.Edges, hit: true}
+						continue
+					}
+					nodes, edges, err := ex.Extract(f, src)
+					if err != nil {
+						results <- result{file: f, err: err}
+						continue
+					}
+					_ = c.Put(cache.AST, &cache.Entry{
+						SHA: sha, Path: f.RelPath, Lang: f.Lang,
+						Nodes: nodes, Edges: edges,
+					})
+					results <- result{file: f, nodes: nodes, edges: edges}
 					continue
 				}
-				nodes, edges, err := ex.Extract(f, src)
-				if err != nil {
-					results <- result{file: f, err: err}
+
+				if (f.Lang == "markdown" || f.Lang == "text") && llmClient != nil {
+					if e, ok := c.Get(cache.Semantic, sha); ok {
+						results <- result{file: f, nodes: e.Nodes, edges: e.Edges, hit: true}
+						continue
+					}
+					fileNode := graph.Node{
+						ID:         "file:" + f.RelPath,
+						Label:      f.RelPath,
+						Type:       "file",
+						SourceFile: f.RelPath,
+						Attrs:      map[string]any{"lang": f.Lang},
+					}
+					nodes, edges, err := llmClient.ExtractConcepts(context.Background(), f, src)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "LLM %s: %v\n", f.RelPath, err)
+						results <- result{file: f}
+						continue
+					}
+					nodes = append([]graph.Node{fileNode}, nodes...)
+					_ = c.Put(cache.Semantic, &cache.Entry{
+						SHA: sha, Path: f.RelPath, Lang: f.Lang,
+						Nodes: nodes, Edges: edges,
+					})
+					results <- result{file: f, nodes: nodes, edges: edges}
 					continue
 				}
-				_ = c.Put(cache.AST, &cache.Entry{
-					SHA: sha, Path: f.RelPath, Lang: f.Lang,
-					Nodes: nodes, Edges: edges,
-				})
-				results <- result{file: f, nodes: nodes, edges: edges}
+
+				results <- result{file: f}
 			}
 		}()
 	}
@@ -150,11 +200,31 @@ func runPipeline(path string, opts *runOpts) error {
 	fmt.Fprintf(os.Stderr, "extracted %d nodes / %d edges (cache hits %d, skipped %d, errors %d)\n",
 		len(g.Nodes), len(g.Edges), hits, skipped, errs)
 
-	out := filepath.Join(outDir, "graph.json")
-	if err := export.WriteJSON(g, out); err != nil {
+	if !opts.noCluster {
+		cluster.Detect(g, 1.0)
+		fmt.Fprintf(os.Stderr, "clustered into communities\n")
+	}
+
+	jsonPath := filepath.Join(outDir, "graph.json")
+	if err := export.WriteJSON(g, jsonPath); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "wrote %s\n", out)
+	fmt.Fprintf(os.Stderr, "wrote %s\n", jsonPath)
+
+	if !opts.noHTML {
+		htmlPath := filepath.Join(outDir, "graph.html")
+		if err := export.WriteHTML(g, htmlPath); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "wrote %s\n", htmlPath)
+	}
+	if !opts.noReport {
+		reportPath := filepath.Join(outDir, "GRAPH_REPORT.md")
+		if err := export.WriteReport(g, reportPath); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "wrote %s\n", reportPath)
+	}
 	return nil
 }
 
