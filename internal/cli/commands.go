@@ -31,16 +31,17 @@ import (
 )
 
 type runOpts struct {
-	out         string
-	workers     int
-	noLLM       bool
-	llmModel    string
-	maxFiles    int
-	ignore      []string
-	langs       []string
-	noCluster   bool
-	noHTML      bool
-	noReport    bool
+	out               string
+	workers           int
+	noLLM             bool
+	llmModel          string
+	maxFiles          int
+	ignore            []string
+	langs             []string
+	noCluster         bool
+	clusterResolution float64
+	noHTML            bool
+	noReport          bool
 }
 
 func newRunCmd() *cobra.Command {
@@ -65,6 +66,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&opts.ignore, "ignore", nil, "extra ignore patterns")
 	cmd.Flags().StringSliceVar(&opts.langs, "lang", nil, "restrict to specific languages")
 	cmd.Flags().BoolVar(&opts.noCluster, "no-cluster", false, "skip community detection")
+	cmd.Flags().Float64Var(&opts.clusterResolution, "cluster-resolution", 1.0, "Louvain resolution (lower = bigger communities, higher = more/smaller)")
 	cmd.Flags().BoolVar(&opts.noHTML, "no-html", false, "skip graph.html")
 	cmd.Flags().BoolVar(&opts.noReport, "no-report", false, "skip GRAPH_REPORT.md")
 	return cmd
@@ -209,8 +211,12 @@ func runPipeline(path string, opts *runOpts) error {
 		len(g.Nodes), len(g.Edges), hits, skipped, errs)
 
 	if !opts.noCluster {
-		cluster.Detect(g, 1.0)
-		fmt.Fprintf(os.Stderr, "clustered into communities\n")
+		res := opts.clusterResolution
+		if res <= 0 {
+			res = 1.0
+		}
+		cluster.Detect(g, res)
+		fmt.Fprintf(os.Stderr, "clustered into communities (resolution=%.2f)\n", res)
 	}
 
 	jsonPath := filepath.Join(outDir, "graph.json")
