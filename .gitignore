@@ -1,0 +1,6 @@
+bin/
+bujigraph-out/
+*.test
+*.out
+.DS_Store
+.env
