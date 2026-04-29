@@ -202,19 +202,21 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 		default:
 			return
 		}
-		toID, ok := defs[callee]
-		if !ok {
-			return
-		}
 		fromID := goEnclosingDef(n, src, defs)
 		if fromID == "" {
 			fromID = fileID
 		}
-		if fromID == toID {
+		if toID, ok := defs[callee]; ok {
+			if fromID == toID {
+				return
+			}
+			edges = append(edges, graph.Edge{
+				From: fromID, To: toID, Relation: "calls", Kind: graph.Extracted,
+			})
 			return
 		}
 		edges = append(edges, graph.Edge{
-			From: fromID, To: toID, Relation: "calls", Kind: graph.Extracted,
+			From: fromID, To: "name:" + callee, Relation: "unresolved_call",
 		})
 	})
 

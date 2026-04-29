@@ -21,6 +21,9 @@ func Execute(version, commit, buildTime string) error {
 		newServeCmd(),
 		newWatchCmd(),
 		newWikiCmd(),
+		newPathCmd(),
+		newExplainCmd(),
+		newFindCmd(),
 	)
 
 	return root.Execute()
