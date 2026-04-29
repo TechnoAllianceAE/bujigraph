@@ -210,6 +210,10 @@ func runPipeline(path string, opts *runOpts) error {
 	fmt.Fprintf(os.Stderr, "extracted %d nodes / %d edges (cache hits %d, skipped %d, errors %d)\n",
 		len(g.Nodes), len(g.Edges), hits, skipped, errs)
 
+	beforeResolve := len(g.Edges)
+	build.ResolveCrossFile(g)
+	fmt.Fprintf(os.Stderr, "resolved cross-file calls (%d → %d edges)\n", beforeResolve, len(g.Edges))
+
 	if !opts.noCluster {
 		res := opts.clusterResolution
 		if res <= 0 {
