@@ -1,0 +1,11 @@
+# .bujigraphignore — gitignore syntax. Place at repo root.
+
+vendor/
+node_modules/
+dist/
+build/
+.venv/
+__pycache__/
+*.generated.go
+*.generated.py
+*.min.js

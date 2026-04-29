@@ -4,3 +4,7 @@ bujigraph-out/
 *.out
 .DS_Store
 .env
+
+# root .gitignore has `build/` which would match internal/build — keep ours tracked
+!internal/build/
+!internal/build/**

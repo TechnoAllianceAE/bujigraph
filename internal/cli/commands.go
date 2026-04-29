@@ -5,11 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/spf13/cobra"
 
+	"github.com/TechnoAllianceAE/bujigraph/internal/build"
+	"github.com/TechnoAllianceAE/bujigraph/internal/cache"
 	"github.com/TechnoAllianceAE/bujigraph/internal/export"
 	"github.com/TechnoAllianceAE/bujigraph/internal/extract"
+	"github.com/TechnoAllianceAE/bujigraph/internal/hooks"
 	"github.com/TechnoAllianceAE/bujigraph/internal/ingest"
 	"github.com/TechnoAllianceAE/bujigraph/pkg/graph"
 )
@@ -67,35 +71,86 @@ func runPipeline(path string, opts *runOpts) error {
 	}
 	fmt.Fprintf(os.Stderr, "scanned %d files\n", len(files))
 
-	g := graph.New(filepath.Base(abs))
-	skipped := 0
-	for _, f := range files {
-		ex, ok := extract.For(f.Lang)
-		if !ok {
+	outDir := filepath.Join(abs, opts.out)
+	c := cache.Open(outDir)
+
+	type result struct {
+		file  ingest.File
+		nodes []graph.Node
+		edges []graph.Edge
+		err   error
+		hit   bool
+	}
+
+	jobs := make(chan ingest.File)
+	results := make(chan result)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for f := range jobs {
+				ex, ok := extract.For(f.Lang)
+				if !ok {
+					results <- result{file: f}
+					continue
+				}
+				src, err := os.ReadFile(f.AbsPath)
+				if err != nil {
+					results <- result{file: f, err: err}
+					continue
+				}
+				sha := cache.Hash(src)
+				if e, ok := c.Get(cache.AST, sha); ok {
+					results <- result{file: f, nodes: e.Nodes, edges: e.Edges, hit: true}
+					continue
+				}
+				nodes, edges, err := ex.Extract(f, src)
+				if err != nil {
+					results <- result{file: f, err: err}
+					continue
+				}
+				_ = c.Put(cache.AST, &cache.Entry{
+					SHA: sha, Path: f.RelPath, Lang: f.Lang,
+					Nodes: nodes, Edges: edges,
+				})
+				results <- result{file: f, nodes: nodes, edges: edges}
+			}
+		}()
+	}
+
+	go func() {
+		for _, f := range files {
+			jobs <- f
+		}
+		close(jobs)
+		wg.Wait()
+		close(results)
+	}()
+
+	b := build.New(filepath.Base(abs))
+	skipped, hits, errs := 0, 0, 0
+	for r := range results {
+		if r.err != nil {
+			fmt.Fprintf(os.Stderr, "extract %s: %v\n", r.file.RelPath, r.err)
+			errs++
+			continue
+		}
+		if r.nodes == nil && r.edges == nil {
 			skipped++
 			continue
 		}
-		src, err := os.ReadFile(f.AbsPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read %s: %v\n", f.RelPath, err)
-			continue
+		if r.hit {
+			hits++
 		}
-		nodes, edges, err := ex.Extract(f, src)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "extract %s: %v\n", f.RelPath, err)
-			continue
-		}
-		for _, n := range nodes {
-			g.AddNode(n)
-		}
-		for _, e := range edges {
-			g.AddEdge(e)
-		}
+		b.AddNodes(r.nodes)
+		b.AddEdges(r.edges)
 	}
-	fmt.Fprintf(os.Stderr, "extracted %d nodes / %d edges (skipped %d files, no extractor)\n",
-		len(g.Nodes), len(g.Edges), skipped)
+	g := b.Graph()
+	fmt.Fprintf(os.Stderr, "extracted %d nodes / %d edges (cache hits %d, skipped %d, errors %d)\n",
+		len(g.Nodes), len(g.Edges), hits, skipped, errs)
 
-	out := filepath.Join(abs, opts.out, "graph.json")
+	out := filepath.Join(outDir, "graph.json")
 	if err := export.WriteJSON(g, out); err != nil {
 		return err
 	}
@@ -135,7 +190,16 @@ func newMergeCmd() *cobra.Command {
 		Short: "Combine multiple graph.json files into one cross-repo graph",
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("merge not yet implemented: %d inputs out=%s", len(args), out)
+			merged, err := build.MergeFiles(args, "merged")
+			if err != nil {
+				return err
+			}
+			if err := export.WriteJSON(merged, out); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "merged %d graphs → %s (%d nodes / %d edges)\n",
+				len(args), out, len(merged.Nodes), len(merged.Edges))
+			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&out, "out", "o", "merged.json", "output file")
@@ -148,7 +212,14 @@ func newInstallCmd() *cobra.Command {
 		Use:   "install",
 		Short: "Install bujigraph skill into supported AI coding assistants",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("install not yet implemented: ide=%s", ide)
+			if ide == "" {
+				ide = "claude-code"
+			}
+			if err := hooks.Install(hooks.IDE(ide)); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "installed bujigraph skill for %s\n", ide)
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&ide, "ide", "", "claude-code|codex|opencode|cursor|gemini-cli|copilot|aider|kiro")
