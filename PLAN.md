@@ -1,112 +1,107 @@
-# bujigraph — Go port of graphify v0.5.4
+# bujigraph — roadmap
 
-Drop-in replacement for `graphify` CLI. Single static binary. No Python/pip.
+Go port of [graphify](https://github.com/safishamsi/graphify) v0.5.4. Tracks shipped phases and what's next.
+
+## Status: v0.1.0 shipped (Phase 4 complete)
+
+~91% functional parity with graphify v0.5.4 on code-only AST workloads. Benchmark + methodology in [PARITY.md](PARITY.md).
 
 ## Goals
 
 - Match graphify CLI surface so existing skill markdown works with `s/graphify/bujigraph/g`.
-- Single static binary distribution. Cross-compile mac/linux/windows.
+- Single static binary distribution.
 - Faster ingest via goroutine fan-out.
-- Same outputs: `bujigraph-out/{graph.html, graph.json, GRAPH_REPORT.md, cache/}`.
+- Same output dir layout: `bujigraph-out/{graph.html, graph.json, GRAPH_REPORT.md, cache/ast, cache/semantic}`.
 - Same edge tags: `EXTRACTED` / `INFERRED` / `AMBIGUOUS`.
 
-## CLI surface (parity targets)
+## Shipped phases
 
-```
-bujigraph .                    # run on folder
-bujigraph update               # incremental refresh
-bujigraph clone <github-url>   # clone+graph
-bujigraph merge-graphs a.json b.json -o merged.json
-bujigraph install              # write skill files to ~/.claude etc.
-bujigraph serve                # local viz server
-bujigraph watch                # auto-refresh on file change
-bujigraph wiki                 # markdown wiki export
-```
-
-Flags: `--out`, `--branch`, `--update`, `--no-llm`, `--ignore`, `--lang`, `--max-files`, `--workers`.
-
-## Module map (Python → Go)
-
-| Python (LOC) | Go target | Notes |
-|---|---|---|
-| `extract.py` (3506) | `internal/extract/` | tree-sitter-go bindings per lang. Biggest module. |
-| `export.py` (1064) | `internal/export/` | HTML template + JSON marshal |
-| `analyze.py` (540) | `internal/analyze/` | god-node + surprising-connection detection |
-| `detect.py` (511) | `internal/detect/` | language/file-type detection |
-| `serve.py` (373) | `internal/serve/` | net/http viz server |
-| `ingest.py` (297) | `internal/ingest/` | file walk, dispatcher |
-| `watch.py` (243) | `internal/watch/` | fsnotify |
-| `security.py` (239) | `internal/security/` | SSRF guard, URL validate |
-| `wiki.py` (227) | `internal/wiki/` | md export |
-| `build.py` (234) | `internal/build/` | graph merge, shrink guard |
-| `cache.py` (212) | `internal/cache/` | SHA256, split ast/semantic dirs |
-| `report.py` (181) | `internal/export/report.go` | GRAPH_REPORT.md gen |
-| `transcribe.py` (184) | `internal/transcribe/` | shell out to `whisper.cpp` |
-| `cluster.py` (137) | `internal/cluster/` | Leiden — port or use `gonum` |
-| `hooks.py` (237) | `internal/hooks/` | skill hook installer |
-| `benchmark.py` (129) | `internal/benchmark/` | bench harness |
-| `validate.py` (72) | `internal/security/validate.go` | merge with security |
-| `__main__.py` (1514) | `cmd/bujigraph/` + `internal/cli/` | cobra commands |
-
-Total: ~9.9k Python LOC → estimate 6-8k Go LOC.
-
-## External deps
-
-- `github.com/smacker/go-tree-sitter` + per-lang grammars (covers all 25 langs graphify supports)
-- `github.com/spf13/cobra` — CLI
-- `github.com/anthropics/anthropic-sdk-go` — subagent extraction calls
-- `github.com/fsnotify/fsnotify` — watch
-- `gonum.org/v1/gonum/graph` — graph primitives
-- `github.com/sabhiram/go-gitignore` — `.bujigraphignore` parser
-- Leiden: port reference C impl OR use community Go pkg if quality acceptable
-- Whisper: shell out to `whisper.cpp` binary (optional, video/audio only)
-- HTML viz: embed cytoscape.js static template via `embed.FS`
-
-## Phasing
-
-**Phase 1 — MVP (week 1)**
-- Cobra skeleton, root cmd, `--version`
-- File walk + `.bujigraphignore`
-- AST extract for Go/Python/JS/TS (4 langs first)
+### Phase 1 — MVP ✅
+- Cobra skeleton, 8 commands wired
+- File walk + `.bujigraphignore` (gitignore syntax)
+- AST extract for Go, Python, JavaScript, TypeScript
 - Graph build + JSON export with shrink guard
-- SHA256 cache (split `cache/ast/`, `cache/semantic/`)
+- SHA256 cache split into `cache/ast/` and `cache/semantic/` (matches graphify v0.5.3 layout)
 - `bujigraph install` writing skill files
 
-**Phase 2 — LLM + viz (week 2)**
-- Anthropic subagent extraction (parallel goroutines)
-- HTML export with embedded cytoscape template
-- `GRAPH_REPORT.md` generation
-- Leiden clustering
-- Remaining 21 tree-sitter languages
+### Phase 2 — LLM + viz ✅
+- Anthropic SDK extractor for markdown/text → concept nodes
+- HTML viz from embedded cytoscape.js template
+- `GRAPH_REPORT.md` generator (god nodes, top communities, edge provenance)
+- Louvain community detection via gonum
+- 5 more extractors via generic walker: Rust, Java, Ruby, C, C++
 
-**Phase 3 — full parity (week 3)**
-- `clone`, `merge-graphs`, `update`, `watch`, `serve`, `wiki`
-- SSRF-safe `safe_fetch` (custom DialContext IP validation)
-- Whisper transcribe via `whisper.cpp` subprocess
-- PDF/docx ingest (use `github.com/ledongthuc/pdf` etc.)
-- Skill hook auto-install for Claude Code v2.1.117+ (Bash matcher)
+### Phase 3 — full CLI parity ✅
+- `clone`, `merge-graphs`, `update`, `watch`, `serve`, `wiki` commands
+- SSRF-safe `safe_fetch` using `net.Dialer.Control` for per-connection IP validation
+- 7 more extractors: C#, Kotlin, Scala, PHP, Swift, Lua, Elixir (16 langs total)
 
-**Phase 4 — polish**
-- Cross-compile release pipeline (GoReleaser)
-- Homebrew tap
-- Docs site
-- Benchmark vs Python graphify
+### Phase 4 — gap closure + release ✅
+- TS/JS arrow function + lexical declaration detection (`const x = () => ...`)
+- Same-file call graph for Go, JS/TS, Python (function/method/class/arrow → callee)
+- Cross-file call resolution (`internal/build/resolve.go`): single-match promotion to `INFERRED` calls edge
+- Class → method edge tagging (was generic `defines`)
+- `--cluster-resolution` flag for Louvain granularity
+- Query CLI: `find`, `explain`, `path`
+- Skill installer matrix: 15 IDEs (Claude Code, Gemini CLI, OpenCode, Cursor, Kiro, Codex, Copilot, Aider, OpenClaw, Factory Droid, Trae, Trae-CN, Hermes, Antigravity, VS Code)
+- `.goreleaser.yaml` for Darwin + Linux × amd64/arm64
+
+## Open work
+
+### Phase 5 — quality + breadth (v0.2.x)
+
+**Closing precision gap on call graph (target ~95% match w/ graphify):**
+- Import-aware resolution for TS/JS: parse import statements, build alias → file map, restrict cross-file matches to imported names.
+- Go: same-package symbol table to avoid bare-name fanout across modules.
+- Python: `from X import Y` resolution.
+
+**LLM extraction quality:**
+- Tune subagent prompts per file-type (README vs PRD vs design doc vs paper).
+- Parallel multi-pass extraction for long docs.
+- Concept-similarity edge inference across files (graphify's `semantically_similar_to`).
+
+**Multimodal ingest:**
+- PDF via `github.com/ledongthuc/pdf` or `unipdf`.
+- DOCX via `github.com/lukasjarosch/go-docx`.
+- Image OCR + caption (gemini-2.5-flash or claude vision).
+- Audio/video transcription via `whisper.cpp` subprocess.
+
+**Remaining languages (graphify ships 25, bujigraph has 16):**
+- Zig, PowerShell, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart.
+
+### Phase 6 — ecosystem (v1.0)
+
+- Homebrew tap (`TechnoAllianceAE/tap`)
+- `npm`/`pip` shim packages that wrap the binary
+- Docs site at `bujigraph.dev`
+- `bujigraph query "<question>"` BFS w/ token budget (graphify parity)
+- `bujigraph save-result` Q&A memory loop (graphify parity)
+- `bujigraph benchmark` token-reduction harness (graphify parity)
+- `bujigraph add <url>` URL ingest with safe_fetch
+- Git hooks installer (post-commit/post-checkout) like graphify
+- BeforeTool plugins for OpenCode, Gemini CLI matching graphify hooks
+- MCP server exposing `find`/`explain`/`path` as tools
+
+### Phase 7 — engineering polish
+
+- Unit tests on extractors with fixture corpora per language
+- Fuzzing on tree-sitter parsers + JSON shrink guard
+- Property tests on cache invariants
+- Benchmark suite vs graphify on a fixed corpus, regression-check in CI
+- Windows support (MinGW for cgo or pure-Go tree-sitter alternative)
+- Profile + tighten allocation hot paths in extractor walks
 
 ## Design notes
 
-- **SSRF protection**: instead of monkey-patching `getaddrinfo`, use custom `net.Dialer.Control` that inspects the resolved IP per-connection. Cleaner than Python.
-- **Subagent parallelism**: `errgroup` with semaphore sized to `--workers` (default = NumCPU).
-- **Cache layout**: identical to graphify so users can migrate `cache/` from existing graphify-out.
-- **Output dir**: default `bujigraph-out/`. Add `--out graphify-out` flag for backwards-compat.
+- **SSRF**: `net.Dialer.Control` re-validates IP at connect time, defeating DNS rebinding cleanly without the monkey-patch graphify uses on `getaddrinfo`.
+- **Subagent parallelism**: bounded worker pool sized to `--workers` (default `NumCPU`).
+- **Cache layout**: identical to graphify so users can migrate `cache/` from existing `graphify-out/`.
 - **Edge labels**: identical strings (`EXTRACTED`/`INFERRED`/`AMBIGUOUS`) so downstream consumers (skills, wiki) work unchanged.
-- **Skill files**: copy graphify's `skill*.md` verbatim into `assets/skills/`, embed via `//go:embed`, swap binary name on install.
+- **Cross-file resolution**: bare-name single-match. Trades precision for recall vs graphify's import-aware approach. To be tightened in Phase 5.
 
-## Open questions
+## Repo
 
-- Leiden quality: Python uses `graspologic`. Go alternatives may differ in modularity scores. Validate on test corpus.
-- Tree-sitter grammar parity: not all 25 langs have published Go bindings. May need to vendor a few via `tree-sitter generate` + cgo wrapper.
-- License: graphify is presumably MIT/Apache. Confirm before reusing prompts/templates verbatim.
-
-## Repo location
-
-`/Users/afzal/Projects/bujicoder/bujigraph/` — sibling to `bujicoder-enterprise/` and `bujicoder/`. Independent Go module: `github.com/TechnoAllianceAE/bujigraph`.
+- Code: https://github.com/TechnoAllianceAE/bujigraph
+- License: MIT (graphify upstream is also MIT)
+- Module: `github.com/TechnoAllianceAE/bujigraph`
+- Workspace location: `/Users/afzal/Projects/bujicoder/bujigraph/` (sibling to `bujicoder-enterprise/` and `bujicoder/` OSS CLI)
