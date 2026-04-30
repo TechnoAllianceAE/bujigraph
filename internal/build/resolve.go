@@ -52,6 +52,7 @@ func ResolveCrossFile(g *graph.Graph) {
 	}
 
 	importMaps := buildImportMaps(g.Nodes, fileByPath)
+	goImportMaps := buildGoImportMaps(g.Nodes)
 
 	out := make([]graph.Edge, 0, len(g.Edges))
 	seen := make(map[string]bool, len(g.Edges))
@@ -87,7 +88,14 @@ func ResolveCrossFile(g *graph.Graph) {
 			continue
 		}
 
-		to, kind := pickMatch(matches, idx, caller, name, importMaps)
+		// Go-specific: resolver narrows by package alias when present.
+		var goPkg string
+		if e.Attrs != nil {
+			if s, ok := e.Attrs["go_pkg"].(string); ok {
+				goPkg = s
+			}
+		}
+		to, kind := pickMatch(matches, idx, caller, name, importMaps, goPkg, goImportMaps)
 		if to == "" || to == e.From {
 			continue
 		}
@@ -114,6 +122,55 @@ type nameImport struct {
 
 // importMap[fileSourcePath][localName] = nameImport entry.
 type importMap map[string]map[string]nameImport
+
+// goImportMap[fileSourcePath][packageAlias] = full import path.
+// Keeps Go separate from JS/Py because Go imports don't bind individual
+// symbols — calls reach through the package name (`pkg.Func()`).
+type goImportMap map[string]map[string]string
+
+// buildGoImportMaps reads file-node Attrs["go_imports"] populated by the Go
+// extractor. Skips files without imports.
+func buildGoImportMaps(nodes []graph.Node) goImportMap {
+	out := goImportMap{}
+	for _, n := range nodes {
+		if n.Type != "file" || n.SourceFile == "" || n.Attrs == nil {
+			continue
+		}
+		raw, ok := n.Attrs["go_imports"]
+		if !ok {
+			continue
+		}
+		list, ok := raw.([]any)
+		if !ok {
+			continue
+		}
+		entries := map[string]string{}
+		for _, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			local, _ := m["local"].(string)
+			path, _ := m["path"].(string)
+			if local == "" || path == "" {
+				continue
+			}
+			entries[local] = path
+		}
+		if len(entries) > 0 {
+			out[n.SourceFile] = entries
+		}
+	}
+	return out
+}
+
+// pathDirSafe returns the directory of p without panicking on empty input.
+func pathDirSafe(p string) string {
+	if p == "" {
+		return ""
+	}
+	return path.Dir(p)
+}
 
 // buildImportMaps reads file-node Attrs["imports"] (populated by
 // parseJSImports) and resolves each import's source specifier to a concrete
@@ -220,8 +277,34 @@ func pathCandidates(target string) []string {
 // pickMatch chooses among candidate node IDs given the caller's location and
 // import map. Returns the chosen ID and the edge kind. Empty ID means no
 // confident pick — caller drops the edge.
-func pickMatch(candidates []string, idx map[string]graph.Node, caller graph.Node, name string, imports importMap) (string, graph.EdgeKind) {
-	// 1) Import-aware match: caller's file imports `name` from a known source.
+func pickMatch(candidates []string, idx map[string]graph.Node, caller graph.Node, name string, imports importMap, goPkg string, goImports goImportMap) (string, graph.EdgeKind) {
+	// 1a) Go-specific: caller calls `pkg.Func()`, `pkg` is in caller's import
+	// map. Restrict to nodes whose source_file is in a directory matching the
+	// import path's tail.
+	if goPkg != "" && caller.SourceFile != "" {
+		if entries, ok := goImports[caller.SourceFile]; ok {
+			if path, ok := entries[goPkg]; ok {
+				tail := path
+				if i := strings.LastIndexByte(path, '/'); i >= 0 {
+					tail = path[i+1:]
+				}
+				for _, id := range candidates {
+					n := idx[id]
+					dir := pathDirSafe(n.SourceFile)
+					if dir == "" {
+						continue
+					}
+					if endsWith(dir, "/"+tail) || dir == tail {
+						return id, graph.Extracted
+					}
+				}
+				// Import known but symbol absent from imported package — drop.
+				return "", graph.Inferred
+			}
+		}
+	}
+
+	// 1b) JS/Py import-aware match: caller's file imports `name` from a known source.
 	if caller.SourceFile != "" {
 		if entries, ok := imports[caller.SourceFile]; ok {
 			if im, ok := entries[name]; ok && im.targetFile != "" {

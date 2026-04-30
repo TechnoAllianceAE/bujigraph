@@ -31,14 +31,16 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 	pkg := findPackage(root, src)
 
 	fileID := nodeID("file", f.RelPath, "")
+	fileAttrs := map[string]any{"lang": "go", "package": pkg}
 	nodes := []graph.Node{{
 		ID:         fileID,
 		Label:      f.RelPath,
 		Type:       "file",
 		SourceFile: f.RelPath,
-		Attrs:      map[string]any{"lang": "go", "package": pkg},
+		Attrs:      fileAttrs,
 	}}
 	var edges []graph.Edge
+	var fileImports []GoImport
 
 	defs := map[string]string{}
 	addDef := func(name, id string) {
@@ -179,8 +181,15 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 				Relation: "imports",
 				Kind:     graph.Extracted,
 			})
+			if im := parseGoImports(n, src); im.Path != "" && im.Local != "_" && im.Local != "." {
+				fileImports = append(fileImports, im)
+			}
 		}
 	})
+
+	if len(fileImports) > 0 {
+		fileAttrs["go_imports"] = goImportsAttr(fileImports)
+	}
 
 	walk(root, src, func(n *sitter.Node) {
 		if n.Type() != "call_expression" {
@@ -190,7 +199,7 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 		if fn == nil {
 			return
 		}
-		var callee string
+		var callee, operand string
 		switch fn.Type() {
 		case "identifier":
 			callee = fn.Content(src)
@@ -199,6 +208,9 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 			if fld != nil {
 				callee = fld.Content(src)
 			}
+			if op := fn.ChildByFieldName("operand"); op != nil && op.Type() == "identifier" {
+				operand = op.Content(src)
+			}
 		default:
 			return
 		}
@@ -206,7 +218,7 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 		if fromID == "" {
 			fromID = fileID
 		}
-		if toID, ok := defs[callee]; ok {
+		if toID, ok := defs[callee]; ok && operand == "" {
 			if fromID == toID {
 				return
 			}
@@ -215,9 +227,13 @@ func (g *goExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 			})
 			return
 		}
-		edges = append(edges, graph.Edge{
+		edge := graph.Edge{
 			From: fromID, To: "name:" + callee, Relation: "unresolved_call",
-		})
+		}
+		if operand != "" {
+			edge.Attrs = map[string]any{"go_pkg": operand}
+		}
+		edges = append(edges, edge)
 	})
 
 	return nodes, edges, nil
