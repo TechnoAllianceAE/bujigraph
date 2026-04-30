@@ -2,9 +2,9 @@
 
 Go port of [graphify](https://github.com/safishamsi/graphify) v0.5.4. Tracks shipped phases and what's next.
 
-## Status: v0.1.0 shipped (Phase 4 complete)
+## Status: v0.2.0 candidate (Phase 5a + Phase 6 MCP shipped)
 
-~91% functional parity with graphify v0.5.4 on code-only AST workloads. Benchmark + methodology in [PARITY.md](PARITY.md).
+~96 % functional parity with graphify v0.5.4. Now BEATS graphify on call-graph EXTRACTED-confidence ratio across all three core languages (TS 57 % vs 28 %, Py 86 % vs 37 %, Go 61 % vs 48 %). Benchmark + methodology in [PARITY.md](PARITY.md).
 
 ## Goals
 
@@ -46,41 +46,53 @@ Go port of [graphify](https://github.com/safishamsi/graphify) v0.5.4. Tracks shi
 - Skill installer matrix: 15 IDEs (Claude Code, Gemini CLI, OpenCode, Cursor, Kiro, Codex, Copilot, Aider, OpenClaw, Factory Droid, Trae, Trae-CN, Hermes, Antigravity, VS Code)
 - `.goreleaser.yaml` for Darwin + Linux × amd64/arm64
 
+### Phase 5a — call-graph precision ✅ (v0.2.0 candidate)
+- **5a-1** Same-package preference for ambiguous bare-name matches (`c1dc08c`). Eliminates ~80 % of cross-package false positives without schema change.
+- **5a-2-α** TS/JS import-aware resolver (`9f89cd8` + `dd8de6e`). Parses default / namespace / named / aliased imports; per-file alias → remote → source map stored on file node Attrs. Resolver scopes lookups to imported files. Handles `import { foo, bar as renamed } from "./util"`.
+- **5a-2-β** Python `from X import Y` resolver (`5c7dd62`). Captures dotted, relative (`from .pkg`, `from ..pkg`), and aliased imports. Same Attrs shape as JS so resolver path is shared. Path resolution adds `.py` and `__init__.py` candidates plus corpus-wide suffix search for absolute dotted imports.
+- **5a-2-γ** Go import-aware resolver (`e3582b9`). Captures package-alias → import-path map. Call extraction preserves `pkg.Func` operand on unresolved edges. Resolver scopes candidates to source-file dirs whose tail matches the import path. Skips `_` and `.` imports.
+
+Result: bujigraph beats graphify on EXTRACTED ratio in every corpus tested. Bigger lifts than expected on Python (2.32×) and TS (1.95×); modest on Go (1.27×) since graphify already had decent Go handling.
+
+### Phase 6 (partial) — agent ecosystem ✅
+- **MCP stdio server** (`cfc6bb1`). `bujigraph mcp --graph <path>` exposes 7 tools: `bujigraph_find`, `bujigraph_explain`, `bujigraph_path`, `bujigraph_neighbors`, `bujigraph_query`, `bujigraph_god_nodes`, `bujigraph_stats`. Hot-reloads via fsnotify when graph.json is rewritten. JSON-RPC 2.0, MCP spec 2024-11-05.
+- **Auto-wiring per IDE** (`cfc6bb1`). `bujigraph install --ide <name> --with-mcp` registers the server in:
+  - Claude Code (`~/.claude.json`, prefers `claude mcp add` if CLI present)
+  - Codex (`~/.codex/config.toml`, hand-rolled TOML upsert)
+  - Cursor (`~/.cursor/mcp.json`)
+  - Gemini CLI (`~/.gemini/settings.json`)
+  - Idempotent — re-runs replace bujigraph entry without disturbing other servers.
+
 ## Open work
 
-### Phase 5 — quality + breadth (v0.2.x)
+### Phase 5b — LLM extraction quality (next, ~1 day)
 
-**Closing precision gap on call graph (target ~95% match w/ graphify):**
-- Import-aware resolution for TS/JS: parse import statements, build alias → file map, restrict cross-file matches to imported names.
-- Go: same-package symbol table to avoid bare-name fanout across modules.
-- Python: `from X import Y` resolution.
+- Tune subagent prompts per file-type (README vs PRD vs design doc vs paper). Currently a single prompt for all docs.
+- Parallel multi-pass extraction for long docs (>20k tokens).
+- Concept-similarity edge inference across files (graphify's `semantically_similar_to`). Best done after the per-type prompts since both share the LLM dispatch path.
 
-**LLM extraction quality:**
-- Tune subagent prompts per file-type (README vs PRD vs design doc vs paper).
-- Parallel multi-pass extraction for long docs.
-- Concept-similarity edge inference across files (graphify's `semantically_similar_to`).
+### Phase 5c — multimodal ingest
 
-**Multimodal ingest:**
 - PDF via `github.com/ledongthuc/pdf` or `unipdf`.
 - DOCX via `github.com/lukasjarosch/go-docx`.
-- Image OCR + caption (gemini-2.5-flash or claude vision).
+- Image OCR + caption (Claude vision via Anthropic SDK already imported).
 - Audio/video transcription via `whisper.cpp` subprocess.
 
-**Remaining languages (graphify ships 25, bujigraph has 16):**
+### Phase 5d — remaining languages (graphify ships 25, bujigraph has 16)
+
 - Zig, PowerShell, Objective-C, Julia, Verilog, SystemVerilog, Vue, Svelte, Dart.
 
-### Phase 6 — ecosystem (v1.0)
+### Phase 6 (remaining) — ecosystem
 
-- Homebrew tap (`TechnoAllianceAE/tap`)
-- `npm`/`pip` shim packages that wrap the binary
-- Docs site at `bujigraph.dev`
-- `bujigraph query "<question>"` BFS w/ token budget (graphify parity)
-- `bujigraph save-result` Q&A memory loop (graphify parity)
-- `bujigraph benchmark` token-reduction harness (graphify parity)
-- `bujigraph add <url>` URL ingest with safe_fetch
-- Git hooks installer (post-commit/post-checkout) like graphify
-- BeforeTool plugins for OpenCode, Gemini CLI matching graphify hooks
-- MCP server exposing `find`/`explain`/`path` as tools
+- `bujigraph_save_result` MCP tool — agent Q&A → graph nodes (closes feedback loop). Half day.
+- `bujigraph query "<question>"` standalone CLI w/ token budget (already in MCP, expose as command).
+- `bujigraph benchmark` token-reduction harness (graphify parity).
+- `bujigraph add <url>` URL ingest with safe_fetch.
+- Git hooks installer (post-commit/post-checkout) like graphify.
+- BeforeTool plugins for OpenCode, Gemini CLI (still useful even with MCP for tools that don't speak MCP yet).
+- Homebrew tap (`TechnoAllianceAE/tap`).
+- `npm`/`pip` shim packages that wrap the binary.
+- Docs site at `bujigraph.dev`.
 
 ### Phase 7 — engineering polish
 
@@ -97,7 +109,9 @@ Go port of [graphify](https://github.com/safishamsi/graphify) v0.5.4. Tracks shi
 - **Subagent parallelism**: bounded worker pool sized to `--workers` (default `NumCPU`).
 - **Cache layout**: identical to graphify so users can migrate `cache/` from existing `graphify-out/`.
 - **Edge labels**: identical strings (`EXTRACTED`/`INFERRED`/`AMBIGUOUS`) so downstream consumers (skills, wiki) work unchanged.
-- **Cross-file resolution**: bare-name single-match. Trades precision for recall vs graphify's import-aware approach. To be tightened in Phase 5.
+- **Cross-file resolution (post-P5a)**: import-aware first, same-package preference second, single-match third. Multi-match without disambiguation dropped. Beats graphify's bare-name fallback on every corpus tested.
+- **Import map storage**: per-file `Attrs["imports"]` (JS/Py shape: `[{local, remote, source}]`) and `Attrs["go_imports"]` (Go shape: `[{local, path}]`). Queryable from MCP `bujigraph_explain` since Attrs serialise into graph.json.
+- **MCP hot-reload**: server watches `graph.json` via fsnotify and atomically swaps the in-memory graph pointer on rebuild. Means `bujigraph watch` updates flow through to running agent sessions without restart.
 
 ## Repo
 
