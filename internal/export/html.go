@@ -3,6 +3,7 @@ package export
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"os"
 	"path/filepath"
@@ -13,6 +14,20 @@ import (
 //go:embed templates/graph.html
 var htmlTemplate string
 
+// MaxNodesForViz mirrors graphify's MAX_NODES_FOR_VIZ. Beyond this, vis-network
+// becomes unreadable on a typical screen; WriteHTML returns ErrTooManyNodes.
+const MaxNodesForViz = 5000
+
+// ErrTooManyNodes is returned by WriteHTML when len(g.Nodes) > MaxNodesForViz.
+type ErrTooManyNodes struct {
+	Nodes int
+	Limit int
+}
+
+func (e *ErrTooManyNodes) Error() string {
+	return fmt.Sprintf("graph has %d nodes — too large for HTML viz (limit %d). Use --no-html or reduce input size.", e.Nodes, e.Limit)
+}
+
 type htmlData struct {
 	Root      string
 	NodeCount int
@@ -21,6 +36,9 @@ type htmlData struct {
 }
 
 func WriteHTML(g *graph.Graph, path string) error {
+	if len(g.Nodes) > MaxNodesForViz {
+		return &ErrTooManyNodes{Nodes: len(g.Nodes), Limit: MaxNodesForViz}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

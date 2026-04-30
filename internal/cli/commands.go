@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,13 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
-
-	"context"
-
-	"encoding/json"
-	"time"
 
 	"github.com/TechnoAllianceAE/bujigraph/internal/build"
 	"github.com/TechnoAllianceAE/bujigraph/internal/cache"
@@ -232,9 +231,15 @@ func runPipeline(path string, opts *runOpts) error {
 	if !opts.noHTML {
 		htmlPath := filepath.Join(outDir, "graph.html")
 		if err := export.WriteHTML(g, htmlPath); err != nil {
-			return err
+			var tooMany *export.ErrTooManyNodes
+			if errors.As(err, &tooMany) {
+				fmt.Fprintf(os.Stderr, "skipped graph.html: %s\n", tooMany.Error())
+			} else {
+				return err
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "wrote %s\n", htmlPath)
 		}
-		fmt.Fprintf(os.Stderr, "wrote %s\n", htmlPath)
 	}
 	if !opts.noReport {
 		reportPath := filepath.Join(outDir, "GRAPH_REPORT.md")
@@ -462,5 +467,90 @@ func newWikiCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&in, "in", "bujigraph-out/graph.json", "input graph.json")
 	cmd.Flags().StringVar(&out, "out", "bujigraph-out/wiki", "output directory")
+	return cmd
+}
+
+func newClusterOnlyCmd() *cobra.Command {
+	var (
+		outDir            string
+		graphPath         string
+		resolution        float64
+		noHTML            bool
+		noReport          bool
+	)
+	cmd := &cobra.Command{
+		Use:   "cluster-only [path]",
+		Short: "Re-run clustering on an existing graph and regenerate outputs",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			base := "."
+			if len(args) == 1 {
+				base = args[0]
+			}
+			absBase, err := filepath.Abs(base)
+			if err != nil {
+				return err
+			}
+
+			if graphPath == "" {
+				graphPath = filepath.Join(absBase, outDir, "graph.json")
+			}
+			absGraphPath, err := filepath.Abs(graphPath)
+			if err != nil {
+				return err
+			}
+			b, err := os.ReadFile(absGraphPath)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", absGraphPath, err)
+			}
+			var g graph.Graph
+			if err := json.Unmarshal(b, &g); err != nil {
+				return fmt.Errorf("parse %s: %w", absGraphPath, err)
+			}
+			if len(g.Nodes) == 0 {
+				return fmt.Errorf("graph has no nodes: %s", absGraphPath)
+			}
+
+			if resolution <= 0 {
+				resolution = 1.0
+			}
+			cluster.Detect(&g, resolution)
+			fmt.Fprintf(os.Stderr, "re-clustered %d nodes (resolution=%.2f)\n", len(g.Nodes), resolution)
+
+			targetOut := filepath.Dir(absGraphPath)
+			jsonPath := filepath.Join(targetOut, "graph.json")
+			if err := export.WriteJSON(&g, jsonPath); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "wrote %s\n", jsonPath)
+
+			if !noHTML {
+				htmlPath := filepath.Join(targetOut, "graph.html")
+				if err := export.WriteHTML(&g, htmlPath); err != nil {
+					var tooMany *export.ErrTooManyNodes
+					if errors.As(err, &tooMany) {
+						fmt.Fprintf(os.Stderr, "skipped graph.html: %s\n", tooMany.Error())
+					} else {
+						return err
+					}
+				} else {
+					fmt.Fprintf(os.Stderr, "wrote %s\n", htmlPath)
+				}
+			}
+			if !noReport {
+				reportPath := filepath.Join(targetOut, "GRAPH_REPORT.md")
+				if err := export.WriteReport(&g, reportPath); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "wrote %s\n", reportPath)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&outDir, "out", "bujigraph-out", "output directory (used when --graph is unset)")
+	cmd.Flags().StringVar(&graphPath, "graph", "", "path to existing graph.json (default: <path>/<out>/graph.json)")
+	cmd.Flags().Float64Var(&resolution, "cluster-resolution", 1.0, "Louvain resolution (lower = bigger communities, higher = more/smaller)")
+	cmd.Flags().BoolVar(&noHTML, "no-html", false, "skip graph.html regeneration")
+	cmd.Flags().BoolVar(&noReport, "no-report", false, "skip GRAPH_REPORT.md regeneration")
 	return cmd
 }

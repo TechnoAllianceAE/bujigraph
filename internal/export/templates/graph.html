@@ -1,121 +1,486 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
+<meta charset="UTF-8" />
 <title>bujigraph — {{.Root}}</title>
-<script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
-<script src="https://unpkg.com/cytoscape-cose-bilkent@4.1.0/cytoscape-cose-bilkent.js"></script>
+<script src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
 <style>
-  html,body{margin:0;height:100%;font:14px/1.4 system-ui,sans-serif;background:#0e0f13;color:#e6e8ee}
-  #app{display:grid;grid-template-columns:280px 1fr;height:100vh}
-  #side{padding:14px;border-right:1px solid #20232b;overflow:auto}
-  #cy{width:100%;height:100%}
-  h1{font-size:16px;margin:0 0 10px}
-  h2{font-size:13px;margin:14px 0 6px;color:#9aa3b2;text-transform:uppercase;letter-spacing:.08em}
-  .stat{display:flex;justify-content:space-between;padding:3px 0}
-  .stat span:last-child{color:#9aa3b2}
-  input[type=search]{width:100%;padding:6px 8px;background:#16181f;border:1px solid #262a35;color:#e6e8ee;border-radius:4px}
-  .legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
-  .types label{display:block;padding:2px 0;cursor:pointer}
-  #info{padding:8px;border:1px solid #262a35;border-radius:4px;margin-top:10px;font-size:12px;display:none;max-height:240px;overflow:auto}
-  #info pre{white-space:pre-wrap;word-break:break-word;color:#9aa3b2;margin:4px 0 0}
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #0f0f1a;
+    color: #e0e0e0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
+  }
+  #graph { flex: 1; min-width: 0; }
+  #sidebar {
+    width: 300px;
+    background: #1a1a2e;
+    border-left: 1px solid #2a2a4e;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #header {
+    padding: 14px 14px 10px;
+    border-bottom: 1px solid #2a2a4e;
+  }
+  #header h1 {
+    font-size: 14px;
+    font-weight: 600;
+    color: #e0e0e0;
+    margin-bottom: 4px;
+    word-break: break-word;
+  }
+  #header .meta {
+    font-size: 11px;
+    color: #777;
+  }
+  #search-wrap {
+    padding: 12px;
+    border-bottom: 1px solid #2a2a4e;
+    position: relative;
+  }
+  #search {
+    width: 100%;
+    background: #0f0f1a;
+    border: 1px solid #3a3a5e;
+    color: #e0e0e0;
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    outline: none;
+  }
+  #search:focus { border-color: #4E79A7; }
+  #search-results {
+    position: absolute;
+    top: 100%;
+    left: 12px;
+    right: 12px;
+    max-height: 220px;
+    overflow-y: auto;
+    background: #14142a;
+    border: 1px solid #2a2a4e;
+    border-radius: 6px;
+    margin-top: 2px;
+    z-index: 10;
+    display: none;
+  }
+  .search-item {
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-left: 3px solid #333;
+  }
+  .search-item:hover { background: #2a2a4e; }
+  #info-panel {
+    padding: 14px;
+    border-bottom: 1px solid #2a2a4e;
+    min-height: 140px;
+    max-height: 280px;
+    overflow-y: auto;
+  }
+  #info-panel h3 {
+    font-size: 12px;
+    color: #aaa;
+    margin-bottom: 8px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-weight: 600;
+  }
+  #info-content { font-size: 13px; color: #ccc; line-height: 1.55; }
+  #info-content .field { margin-bottom: 4px; }
+  #info-content .field b { color: #e0e0e0; }
+  #info-content .empty { color: #555; font-style: italic; }
+  .neighbor-link {
+    display: block;
+    padding: 3px 8px;
+    margin: 2px 0;
+    border-radius: 3px;
+    cursor: pointer;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-left: 3px solid #333;
+  }
+  .neighbor-link:hover { background: #2a2a4e; }
+  .neighbor-rel {
+    color: #777;
+    font-size: 10px;
+    margin-left: 4px;
+  }
+  #legend-wrap {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+  }
+  #legend-wrap h3 {
+    font-size: 12px;
+    color: #aaa;
+    margin-bottom: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-weight: 600;
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    cursor: pointer;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  .legend-item:hover { background: #2a2a4e; }
+  .legend-item.dimmed { opacity: 0.35; }
+  .legend-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .legend-label {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .legend-count {
+    color: #666;
+    font-size: 11px;
+  }
+  #legend-controls {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  #legend-controls button {
+    flex: 1;
+    background: #0f0f1a;
+    border: 1px solid #3a3a5e;
+    color: #aaa;
+    padding: 5px 0;
+    border-radius: 4px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  #legend-controls button:hover {
+    border-color: #4E79A7;
+    color: #e0e0e0;
+  }
+  #edge-legend {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #2a2a4e;
+    font-size: 11px;
+    color: #888;
+  }
+  #edge-legend h3 {
+    font-size: 12px;
+    color: #aaa;
+    margin-bottom: 8px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-weight: 600;
+  }
+  .edge-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 0;
+  }
+  .edge-line {
+    width: 30px;
+    height: 0;
+    border-top: 2px solid #aaa;
+  }
+  .edge-line.inferred { border-top-style: dashed; opacity: 0.7; }
+  .edge-line.ambiguous { border-top-style: dotted; opacity: 0.55; }
+  #stats {
+    padding: 10px 14px;
+    border-top: 1px solid #2a2a4e;
+    font-size: 11px;
+    color: #666;
+  }
 </style>
 </head>
 <body>
-<div id="app">
-  <aside id="side">
+<div id="graph"></div>
+<div id="sidebar">
+  <div id="header">
     <h1>{{.Root}}</h1>
-    <div class="stat"><span>Nodes</span><span>{{.NodeCount}}</span></div>
-    <div class="stat"><span>Edges</span><span>{{.EdgeCount}}</span></div>
-    <div class="stat"><span>Communities</span><span id="cstat">—</span></div>
-
-    <h2>Search</h2>
-    <input id="q" type="search" placeholder="Filter by label…" />
-
-    <h2>Types</h2>
-    <div class="types" id="types"></div>
-
-    <h2>Legend</h2>
-    <div class="legend">
-      <div><i style="background:#4caf50"></i>EXTRACTED</div>
-      <div><i style="background:#ffb74d"></i>INFERRED</div>
-      <div><i style="background:#ef5350"></i>AMBIGUOUS</div>
+    <div class="meta">{{.NodeCount}} nodes · {{.EdgeCount}} edges</div>
+  </div>
+  <div id="search-wrap">
+    <input id="search" type="text" placeholder="Search nodes…" autocomplete="off" />
+    <div id="search-results"></div>
+  </div>
+  <div id="info-panel">
+    <h3>Node Info</h3>
+    <div id="info-content"><span class="empty">Click a node to inspect it</span></div>
+  </div>
+  <div id="legend-wrap">
+    <h3>Communities</h3>
+    <div id="legend-controls">
+      <button onclick="toggleAllCommunities(false)">Show All</button>
+      <button onclick="toggleAllCommunities(true)">Hide All</button>
     </div>
-
-    <div id="info"></div>
-  </aside>
-  <main><div id="cy"></div></main>
+    <div id="legend"></div>
+    <div id="edge-legend">
+      <h3>Edge provenance</h3>
+      <div class="edge-row"><span class="edge-line"></span><span>EXTRACTED (solid)</span></div>
+      <div class="edge-row"><span class="edge-line inferred"></span><span>INFERRED (dashed)</span></div>
+      <div class="edge-row"><span class="edge-line ambiguous"></span><span>AMBIGUOUS (dotted)</span></div>
+    </div>
+  </div>
+  <div id="stats">bujigraph · interactive viz</div>
 </div>
 
-<script id="data" type="application/json">{{.GraphJSON}}</script>
+<script id="graph-data" type="application/json">{{.GraphJSON}}</script>
 <script>
-const data = JSON.parse(document.getElementById('data').textContent);
-const palette = ['#5e8fff','#ff7a90','#7ed7c1','#f6bd60','#bb86fc','#80cbc4','#ffab91','#90caf9','#a5d6a7','#ce93d8'];
-const colorFor = (c) => palette[((c||0) - 1 + palette.length) % palette.length] || '#888';
-const edgeColor = { EXTRACTED:'#4caf50', INFERRED:'#ffb74d', AMBIGUOUS:'#ef5350' };
+const COMMUNITY_COLORS = [
+  "#4E79A7","#F28E2B","#E15759","#76B7B2","#59A14F",
+  "#EDC948","#B07AA1","#FF9DA7","#9C755F","#BAB0AC",
+];
 
-const elements = [];
-data.nodes.forEach(n => elements.push({ data: { id:n.id, label:n.label||n.id, type:n.type, community:n.community||0, source:n.source_file||'', attrs:n.attrs||{} } }));
-data.edges.forEach(e => elements.push({ data: { source:e.from, target:e.to, relation:e.relation, kind:e.kind } }));
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+                  .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
 
-const cy = cytoscape({
-  container: document.getElementById('cy'),
-  elements,
-  style: [
-    { selector: 'node', style: {
-        'background-color': (ele) => colorFor(ele.data('community')),
-        'label': 'data(label)', 'color':'#e6e8ee', 'font-size':9,
-        'text-valign':'bottom','text-margin-y':4,'width':18,'height':18,'border-width':0
-    }},
-    { selector: 'edge', style: {
-        'width':1,'line-color': (ele) => edgeColor[ele.data('kind')] || '#555',
-        'target-arrow-color': (ele) => edgeColor[ele.data('kind')] || '#555',
-        'target-arrow-shape':'triangle','curve-style':'bezier','arrow-scale':0.7,'opacity':0.65
-    }},
-    { selector: '.dim', style: { 'opacity':0.08 } },
-    { selector: '.hl', style: { 'border-width':2, 'border-color':'#fff' } }
-  ],
-  layout: { name:'cose-bilkent', animate:false, idealEdgeLength: 80, nodeRepulsion: 4500 }
+const RAW = JSON.parse(document.getElementById('graph-data').textContent);
+const RAW_NODES = RAW.nodes || [];
+const RAW_EDGES = RAW.edges || [];
+
+// Compute degree once.
+const degree = {};
+RAW_NODES.forEach(n => { degree[n.id] = 0; });
+RAW_EDGES.forEach(e => {
+  if (degree[e.from] !== undefined) degree[e.from]++;
+  if (degree[e.to]   !== undefined) degree[e.to]++;
+});
+const maxDeg = Math.max(1, ...Object.values(degree));
+
+// Build a map of community -> color and member count.
+const communityCount = {};
+RAW_NODES.forEach(n => {
+  const c = n.community || 0;
+  communityCount[c] = (communityCount[c] || 0) + 1;
+});
+const colorFor = (cid) => COMMUNITY_COLORS[((cid|0) % COMMUNITY_COLORS.length + COMMUNITY_COLORS.length) % COMMUNITY_COLORS.length];
+
+// Edge styling helpers.
+const KIND_TO_DASH = {
+  EXTRACTED: false,
+  INFERRED: [6, 4],
+  AMBIGUOUS: [2, 3],
+};
+
+const KIND_TO_OPACITY = {
+  EXTRACTED: 0.8,
+  INFERRED: 0.5,
+  AMBIGUOUS: 0.35,
+};
+
+const visNodes = RAW_NODES.map(n => {
+  const cid = n.community || 0;
+  const color = colorFor(cid);
+  const deg = degree[n.id] || 0;
+  const size = 8 + 28 * (deg / maxDeg);
+  const fontSize = deg >= maxDeg * 0.18 ? 13 : 0;
+  return {
+    id: n.id,
+    label: n.label || n.id,
+    color: {
+      background: color,
+      border: color,
+      highlight: { background: '#ffffff', border: color },
+      hover:     { background: '#ffffff', border: color },
+    },
+    size: Math.round(size * 10) / 10,
+    font: { size: fontSize, color: '#ffffff', strokeWidth: 0 },
+    title: `${n.label || n.id}\n${n.type || ''}${n.source_file ? '\n' + n.source_file : ''}`,
+    _community: cid,
+    _type: n.type || '',
+    _source_file: n.source_file || '',
+    _start_line: n.start_line || 0,
+    _end_line: n.end_line || 0,
+    _degree: deg,
+  };
 });
 
-const types = {};
-cy.nodes().forEach(n => { const t = n.data('type')||'(none)'; types[t] = (types[t]||0)+1; });
-const tDiv = document.getElementById('types');
-Object.entries(types).sort((a,b)=>b[1]-a[1]).forEach(([t,n]) => {
-  const id = 'tf-'+t.replace(/\W/g,'_');
-  tDiv.insertAdjacentHTML('beforeend', `<label><input type=checkbox id=${id} checked data-t="${t}"> ${t} <span style="color:#666">(${n})</span></label>`);
+const visEdges = RAW_EDGES.map((e, i) => {
+  const kind = e.kind || 'EXTRACTED';
+  const dashes = KIND_TO_DASH[kind] || false;
+  const opacity = KIND_TO_OPACITY[kind] || 0.6;
+  return {
+    id: i,
+    from: e.from,
+    to: e.to,
+    label: '',
+    title: `${e.relation || ''} [${kind}]`,
+    dashes,
+    width: kind === 'EXTRACTED' ? 1.4 : 1,
+    color: { color: '#aaaaaa', highlight: '#ffffff', opacity },
+    arrows: { to: { enabled: true, scaleFactor: 0.45 } },
+    _relation: e.relation || '',
+    _kind: kind,
+  };
 });
-tDiv.addEventListener('change', () => {
-  const enabled = new Set();
-  tDiv.querySelectorAll('input:checked').forEach(i => enabled.add(i.dataset.t));
-  cy.batch(() => {
-    cy.nodes().forEach(n => n.style('display', enabled.has(n.data('type')||'(none)') ? 'element' : 'none'));
+
+const nodesDS = new vis.DataSet(visNodes);
+const edgesDS = new vis.DataSet(visEdges);
+
+const container = document.getElementById('graph');
+const network = new vis.Network(container, { nodes: nodesDS, edges: edgesDS }, {
+  physics: {
+    enabled: true,
+    solver: 'forceAtlas2Based',
+    forceAtlas2Based: {
+      gravitationalConstant: -60,
+      centralGravity: 0.005,
+      springLength: 120,
+      springConstant: 0.08,
+      damping: 0.4,
+      avoidOverlap: 0.8,
+    },
+    stabilization: { iterations: 220, fit: true },
+  },
+  interaction: {
+    hover: true,
+    tooltipDelay: 120,
+    hideEdgesOnDrag: true,
+    navigationButtons: false,
+    keyboard: false,
+  },
+  nodes: { shape: 'dot', borderWidth: 1.5 },
+  edges: { smooth: { type: 'continuous', roundness: 0.18 }, selectionWidth: 3 },
+});
+
+network.once('stabilizationIterationsDone', () => {
+  network.setOptions({ physics: { enabled: false } });
+});
+
+function showInfo(nodeId) {
+  const n = nodesDS.get(nodeId);
+  if (!n) return;
+  const neighborIds = network.getConnectedNodes(nodeId);
+  const items = neighborIds.slice(0, 60).map(nid => {
+    const nb = nodesDS.get(nid);
+    if (!nb) return '';
+    const c = nb.color.background;
+    return `<span class="neighbor-link" style="border-left-color:${esc(c)}" data-id="${esc(nid)}">${esc(nb.label)}</span>`;
+  }).join('');
+  const more = neighborIds.length > 60 ? `<div style="color:#555;font-size:11px;margin-top:4px">… and ${neighborIds.length - 60} more</div>` : '';
+  const sourceLine = n._source_file
+    ? `${esc(n._source_file)}${n._start_line ? `:L${n._start_line}${n._end_line && n._end_line !== n._start_line ? '-' + n._end_line : ''}` : ''}`
+    : '-';
+  document.getElementById('info-content').innerHTML = `
+    <div class="field"><b>${esc(n.label)}</b></div>
+    <div class="field">Type: ${esc(n._type || 'unknown')}</div>
+    <div class="field">Community: ${n._community}</div>
+    <div class="field">Source: ${sourceLine}</div>
+    <div class="field">Degree: ${n._degree}</div>
+    ${neighborIds.length ? `<div class="field" style="margin-top:8px;color:#aaa;font-size:11px">Neighbors (${neighborIds.length})</div><div id="neighbors-list">${items}${more}</div>` : ''}
+  `;
+  document.querySelectorAll('#neighbors-list .neighbor-link').forEach(el => {
+    el.addEventListener('click', () => focusNode(el.dataset.id));
+  });
+}
+
+function focusNode(nodeId) {
+  network.focus(nodeId, { scale: 1.4, animation: true });
+  network.selectNodes([nodeId]);
+  showInfo(nodeId);
+}
+
+let hoveredNodeId = null;
+network.on('hoverNode',  p => { hoveredNodeId = p.node; container.style.cursor = 'pointer'; });
+network.on('blurNode',   () => { hoveredNodeId = null;  container.style.cursor = 'default'; });
+network.on('click', p => {
+  if (p.nodes.length > 0) showInfo(p.nodes[0]);
+  else if (hoveredNodeId === null) {
+    document.getElementById('info-content').innerHTML = '<span class="empty">Click a node to inspect it</span>';
+  }
+});
+
+// Search
+const searchInput = document.getElementById('search');
+const searchResults = document.getElementById('search-results');
+searchInput.addEventListener('input', () => {
+  const q = searchInput.value.toLowerCase().trim();
+  searchResults.innerHTML = '';
+  if (!q) { searchResults.style.display = 'none'; return; }
+  const matches = RAW_NODES
+    .filter(n => (n.label || '').toLowerCase().includes(q))
+    .slice(0, 30);
+  if (!matches.length) { searchResults.style.display = 'none'; return; }
+  searchResults.style.display = 'block';
+  matches.forEach(n => {
+    const el = document.createElement('div');
+    el.className = 'search-item';
+    el.textContent = n.label || n.id;
+    el.style.borderLeftColor = colorFor(n.community || 0);
+    el.onclick = () => {
+      focusNode(n.id);
+      searchResults.style.display = 'none';
+      searchInput.value = '';
+    };
+    searchResults.appendChild(el);
   });
 });
+document.addEventListener('click', e => {
+  if (!searchResults.contains(e.target) && e.target !== searchInput)
+    searchResults.style.display = 'none';
+});
 
-const communities = new Set();
-cy.nodes().forEach(n => communities.add(n.data('community')));
-document.getElementById('cstat').textContent = communities.size;
+// Community legend
+const legendEl = document.getElementById('legend');
+const cidsSorted = Object.keys(communityCount)
+  .map(k => parseInt(k, 10))
+  .sort((a, b) => communityCount[b] - communityCount[a]);
 
-document.getElementById('q').addEventListener('input', (e) => {
-  const q = e.target.value.toLowerCase().trim();
-  cy.batch(() => {
-    cy.elements().removeClass('dim');
-    if (!q) return;
-    cy.nodes().forEach(n => {
-      const m = (n.data('label')||'').toLowerCase().includes(q);
-      if (!m) n.addClass('dim'); else n.connectedEdges().neighborhood().removeClass('dim');
-    });
+const hiddenCommunities = new Set();
+
+function toggleAllCommunities(hide) {
+  document.querySelectorAll('.legend-item').forEach(el => {
+    if (hide) el.classList.add('dimmed'); else el.classList.remove('dimmed');
   });
-});
+  cidsSorted.forEach(cid => {
+    if (hide) hiddenCommunities.add(cid); else hiddenCommunities.delete(cid);
+  });
+  nodesDS.update(RAW_NODES.map(n => ({ id: n.id, hidden: hide })));
+}
 
-const info = document.getElementById('info');
-cy.on('tap', 'node', (e) => {
-  const d = e.target.data();
-  info.style.display = 'block';
-  info.innerHTML = `<b>${d.label}</b><br><span style="color:#9aa3b2">${d.type} · community ${d.community}</span>${d.source?`<br>${d.source}`:''}<pre>${JSON.stringify(d.attrs,null,2)}</pre>`;
+cidsSorted.forEach(cid => {
+  const item = document.createElement('div');
+  item.className = 'legend-item';
+  const color = colorFor(cid);
+  item.innerHTML = `<div class="legend-dot" style="background:${esc(color)}"></div>
+    <span class="legend-label">Community ${cid}</span>
+    <span class="legend-count">${communityCount[cid]}</span>`;
+  item.onclick = () => {
+    if (hiddenCommunities.has(cid)) {
+      hiddenCommunities.delete(cid);
+      item.classList.remove('dimmed');
+    } else {
+      hiddenCommunities.add(cid);
+      item.classList.add('dimmed');
+    }
+    const updates = RAW_NODES
+      .filter(n => (n.community || 0) === cid)
+      .map(n => ({ id: n.id, hidden: hiddenCommunities.has(cid) }));
+    nodesDS.update(updates);
+  };
+  legendEl.appendChild(item);
 });
-cy.on('tap', (e) => { if (e.target === cy) info.style.display='none'; });
 </script>
 </body>
 </html>

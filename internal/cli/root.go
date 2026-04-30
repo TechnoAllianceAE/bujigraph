@@ -15,6 +15,7 @@ func Execute(version, commit, buildTime string) error {
 	root.AddCommand(
 		newRunCmd(),
 		newUpdateCmd(),
+		newClusterOnlyCmd(),
 		newCloneCmd(),
 		newMergeCmd(),
 		newInstallCmd(),
