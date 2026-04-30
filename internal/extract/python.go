@@ -28,14 +28,16 @@ func (p *pyExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 
 	root := tree.RootNode()
 	fileID := nodeID("file", f.RelPath, "")
+	fileAttrs := map[string]any{"lang": "python"}
 	nodes := []graph.Node{{
 		ID:         fileID,
 		Label:      f.RelPath,
 		Type:       "file",
 		SourceFile: f.RelPath,
-		Attrs:      map[string]any{"lang": "python"},
+		Attrs:      fileAttrs,
 	}}
 	var edges []graph.Edge
+	var fileImports []PyImport
 
 	defs := map[string]string{}
 	for i := 0; i < int(root.NamedChildCount()); i++ {
@@ -47,6 +49,7 @@ func (p *pyExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 			emitPyClass(c, src, f, fileID, &nodes, &edges, defs)
 		case "import_statement", "import_from_statement":
 			emitPyImport(c, src, fileID, &nodes, &edges)
+			fileImports = append(fileImports, parsePyImports(c, src)...)
 		case "decorated_definition":
 			def := c.ChildByFieldName("definition")
 			if def == nil {
@@ -59,6 +62,10 @@ func (p *pyExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []graph.
 				emitPyClass(def, src, f, fileID, &nodes, &edges, defs)
 			}
 		}
+	}
+
+	if len(fileImports) > 0 {
+		fileAttrs["imports"] = pyImportsAttr(fileImports)
 	}
 
 	// call edges (same-file resolution)

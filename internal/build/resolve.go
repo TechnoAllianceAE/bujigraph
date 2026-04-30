@@ -157,20 +157,50 @@ func buildImportMaps(nodes []graph.Node, fileByPath map[string]string) importMap
 	return out
 }
 
-// resolveImportSource turns a specifier like "./util" (from a caller in
-// "src/foo/index.ts") into a concrete source_file path that exists in
-// fileByPath. Returns "" for non-relative specifiers (npm packages) and for
-// unresolved relative paths.
+// resolveImportSource turns a specifier like "./util" or "a/b/c" (the latter
+// from `from a.b.c import x` after dotted→slash conversion) into a concrete
+// source_file path present in fileByPath. Returns "" for unresolved or for
+// bare external module specifiers ("react", "os"). Tries TS/JS extensions
+// for relative specifiers and Python extensions plus dotted-path resolution
+// for the rest.
 func resolveImportSource(callerFile, specifier string, fileByPath map[string]string) string {
-	if !strings.HasPrefix(specifier, ".") {
-		return "" // bare module specifier (e.g. "react"); not in corpus
+	relative := strings.HasPrefix(specifier, ".")
+	base := ""
+	if relative {
+		base = path.Dir(callerFile)
 	}
-	base := path.Dir(callerFile)
 	target := path.Clean(path.Join(base, specifier))
 
-	// Try common TS/JS extensions and index files.
-	candidates := []string{
+	candidates := pathCandidates(target)
+	for _, c := range candidates {
+		if _, ok := fileByPath[c]; ok {
+			return c
+		}
+	}
+
+	// Absolute Python-style imports (`from a.b.c import x` → "a/b/c") may
+	// resolve from any package root in the corpus. Suffix-match fileByPath
+	// keys for `<specifier>.py` or `<specifier>/__init__.py`.
+	if !relative && specifier != "" {
+		for _, suffix := range []string{".py", "/__init__.py"} {
+			needle := specifier + suffix
+			for fp := range fileByPath {
+				if fp == needle || strings.HasSuffix(fp, "/"+needle) {
+					return fp
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// pathCandidates expands a base path into per-language extension/index variants.
+// Order matters — most specific first so the loop short-circuits on the
+// likeliest match.
+func pathCandidates(target string) []string {
+	return []string{
 		target,
+		// TS/JS
 		target + ".ts",
 		target + ".tsx",
 		target + ".js",
@@ -181,13 +211,10 @@ func resolveImportSource(callerFile, specifier string, fileByPath map[string]str
 		path.Join(target, "index.tsx"),
 		path.Join(target, "index.js"),
 		path.Join(target, "index.jsx"),
+		// Python
+		target + ".py",
+		path.Join(target, "__init__.py"),
 	}
-	for _, c := range candidates {
-		if _, ok := fileByPath[c]; ok {
-			return c
-		}
-	}
-	return ""
 }
 
 // pickMatch chooses among candidate node IDs given the caller's location and
