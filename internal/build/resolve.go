@@ -69,12 +69,24 @@ func ResolveCrossFile(g *graph.Graph) {
 			continue
 		}
 		name := strings.TrimPrefix(e.To, "name:")
+		caller := idx[e.From]
+
+		// Aliased import: callee uses local alias but defs are stored under
+		// remote name. Try the remote-name lookup first when an alias maps.
 		matches := byName[name]
+		if caller.SourceFile != "" {
+			if entries, ok := importMaps[caller.SourceFile]; ok {
+				if im, ok := entries[name]; ok && im.remote != "" && im.remote != name && im.remote != "default" && im.remote != "*" {
+					if extra := byName[im.remote]; len(extra) > 0 {
+						matches = append(matches, extra...)
+					}
+				}
+			}
+		}
 		if len(matches) == 0 {
 			continue
 		}
 
-		caller := idx[e.From]
 		to, kind := pickMatch(matches, idx, caller, name, importMaps)
 		if to == "" || to == e.From {
 			continue
