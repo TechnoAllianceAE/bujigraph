@@ -25,6 +25,7 @@ func Execute(version, commit, buildTime string) error {
 		newPathCmd(),
 		newExplainCmd(),
 		newFindCmd(),
+		newMCPCmd(),
 	)
 
 	return root.Execute()

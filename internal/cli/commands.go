@@ -385,6 +385,9 @@ func newMergeCmd() *cobra.Command {
 
 func newInstallCmd() *cobra.Command {
 	var ide string
+	var withMCP bool
+	var mcpBin string
+	var mcpGraph string
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install bujigraph skill into supported AI coding assistants",
@@ -392,14 +395,24 @@ func newInstallCmd() *cobra.Command {
 			if ide == "" {
 				ide = "claude-code"
 			}
-			if err := hooks.Install(hooks.IDE(ide)); err != nil {
+			id := hooks.IDE(ide)
+			if err := hooks.Install(id); err != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "installed bujigraph skill for %s\n", ide)
+			if withMCP {
+				if err := hooks.WireMCP(id, mcpBin, mcpGraph); err != nil {
+					return fmt.Errorf("wire mcp: %w", err)
+				}
+				fmt.Fprintf(os.Stderr, "registered bujigraph MCP server for %s\n", ide)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&ide, "ide", "", "claude-code|codex|opencode|cursor|gemini-cli|copilot|aider|kiro")
+	cmd.Flags().BoolVar(&withMCP, "with-mcp", false, "also register bujigraph as an MCP server in the IDE config")
+	cmd.Flags().StringVar(&mcpBin, "mcp-bin", "", "path to bujigraph binary (default: current executable)")
+	cmd.Flags().StringVar(&mcpGraph, "mcp-graph", "", "path to graph.json (default: bujigraph-out/graph.json)")
 	return cmd
 }
 
