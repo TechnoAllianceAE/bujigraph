@@ -12,11 +12,13 @@ import (
 // table built from all node labels.
 //
 // Resolution precedence (most specific wins):
-//  1. Single same-package match (caller and candidate share a directory).
-//  2. Single global match across the corpus.
-//  3. Otherwise drop. Multi-match without same-package disambiguation is
-//     dropped because bare-name resolution on common method names
-//     (toString, map, get, …) is wrong more often than right.
+//  1. Caller's import map identifies a source file that defines the symbol
+//     (TS/JS: file Attrs["imports"] populated by parseJSImports).
+//  2. Single same-package match (caller and candidate share a directory).
+//  3. Single global match across the corpus.
+//  4. Otherwise drop. Multi-match without disambiguation is dropped because
+//     bare-name resolution on common method names (toString, map, get, …)
+//     is wrong more often than right.
 //
 // Encoding contract: extractors emit edges of the form
 //
@@ -30,9 +32,10 @@ func ResolveCrossFile(g *graph.Graph) {
 		return
 	}
 
-	// Index nodes by ID so we can read SourceFile during resolution.
 	idx := make(map[string]graph.Node, len(g.Nodes))
 	byName := map[string][]string{}
+	// fileByPath: source_file -> file node ID (for import target lookup).
+	fileByPath := map[string]string{}
 	for _, n := range g.Nodes {
 		idx[n.ID] = n
 		switch n.Type {
@@ -41,8 +44,14 @@ func ResolveCrossFile(g *graph.Graph) {
 			if dot := strings.LastIndexByte(n.Label, '.'); dot > 0 {
 				byName[n.Label[dot+1:]] = append(byName[n.Label[dot+1:]], n.ID)
 			}
+		case "file":
+			if n.SourceFile != "" {
+				fileByPath[n.SourceFile] = n.ID
+			}
 		}
 	}
+
+	importMaps := buildImportMaps(g.Nodes, fileByPath)
 
 	out := make([]graph.Edge, 0, len(g.Edges))
 	seen := make(map[string]bool, len(g.Edges))
@@ -65,7 +74,8 @@ func ResolveCrossFile(g *graph.Graph) {
 			continue
 		}
 
-		to, kind := pickMatch(matches, idx, idx[e.From])
+		caller := idx[e.From]
+		to, kind := pickMatch(matches, idx, caller, name, importMaps)
 		if to == "" || to == e.From {
 			continue
 		}
@@ -81,14 +91,128 @@ func ResolveCrossFile(g *graph.Graph) {
 	g.Edges = out
 }
 
-// pickMatch chooses among candidate node IDs given the caller's location.
-// Returns the chosen ID and the edge kind to attach. Empty ID means no
+// nameImport captures one resolved import binding for a single file.
+// remote/source preserved so the resolver can match by either the local
+// alias (`baz` in `import { bar as baz }`) or the remote name (`bar`).
+type nameImport struct {
+	remote     string
+	sourcePath string // raw specifier; resolver normalises against fileByPath
+	targetFile string // resolved source_file path, "" if unresolved
+}
+
+// importMap[fileSourcePath][localName] = nameImport entry.
+type importMap map[string]map[string]nameImport
+
+// buildImportMaps reads file-node Attrs["imports"] (populated by
+// parseJSImports) and resolves each import's source specifier to a concrete
+// source_file path using fileByPath as the corpus index.
+func buildImportMaps(nodes []graph.Node, fileByPath map[string]string) importMap {
+	out := importMap{}
+	for _, n := range nodes {
+		if n.Type != "file" || n.SourceFile == "" || n.Attrs == nil {
+			continue
+		}
+		raw, ok := n.Attrs["imports"]
+		if !ok {
+			continue
+		}
+		list, ok := raw.([]any)
+		if !ok {
+			continue
+		}
+		entries := map[string]nameImport{}
+		for _, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			local, _ := m["local"].(string)
+			remote, _ := m["remote"].(string)
+			source, _ := m["source"].(string)
+			if local == "" || source == "" {
+				continue
+			}
+			entries[local] = nameImport{
+				remote:     remote,
+				sourcePath: source,
+				targetFile: resolveImportSource(n.SourceFile, source, fileByPath),
+			}
+		}
+		if len(entries) > 0 {
+			out[n.SourceFile] = entries
+		}
+	}
+	return out
+}
+
+// resolveImportSource turns a specifier like "./util" (from a caller in
+// "src/foo/index.ts") into a concrete source_file path that exists in
+// fileByPath. Returns "" for non-relative specifiers (npm packages) and for
+// unresolved relative paths.
+func resolveImportSource(callerFile, specifier string, fileByPath map[string]string) string {
+	if !strings.HasPrefix(specifier, ".") {
+		return "" // bare module specifier (e.g. "react"); not in corpus
+	}
+	base := path.Dir(callerFile)
+	target := path.Clean(path.Join(base, specifier))
+
+	// Try common TS/JS extensions and index files.
+	candidates := []string{
+		target,
+		target + ".ts",
+		target + ".tsx",
+		target + ".js",
+		target + ".jsx",
+		target + ".mjs",
+		target + ".cjs",
+		path.Join(target, "index.ts"),
+		path.Join(target, "index.tsx"),
+		path.Join(target, "index.js"),
+		path.Join(target, "index.jsx"),
+	}
+	for _, c := range candidates {
+		if _, ok := fileByPath[c]; ok {
+			return c
+		}
+	}
+	return ""
+}
+
+// pickMatch chooses among candidate node IDs given the caller's location and
+// import map. Returns the chosen ID and the edge kind. Empty ID means no
 // confident pick — caller drops the edge.
-func pickMatch(candidates []string, idx map[string]graph.Node, caller graph.Node) (string, graph.EdgeKind) {
+func pickMatch(candidates []string, idx map[string]graph.Node, caller graph.Node, name string, imports importMap) (string, graph.EdgeKind) {
+	// 1) Import-aware match: caller's file imports `name` from a known source.
+	if caller.SourceFile != "" {
+		if entries, ok := imports[caller.SourceFile]; ok {
+			if im, ok := entries[name]; ok && im.targetFile != "" {
+				// Prefer candidates whose source_file is the imported one.
+				// Match by remote name when present (handles `bar as baz` aliasing).
+				probe := name
+				if im.remote != "" && im.remote != "default" && im.remote != "*" {
+					probe = im.remote
+				}
+				for _, id := range candidates {
+					n := idx[id]
+					if n.SourceFile != im.targetFile {
+						continue
+					}
+					if n.Label == probe || endsWith(n.Label, "."+probe) {
+						return id, graph.Extracted
+					}
+				}
+				// Source matched but symbol not found there → distrust other candidates.
+				return "", graph.Inferred
+			}
+		}
+	}
+
+	// 2) Single global match.
 	if len(candidates) == 1 {
 		return candidates[0], graph.Inferred
 	}
-	// Prefer same-package (same directory) matches when caller's path is known.
+
+	// 3) Same-package preference for multi-match.
 	if caller.SourceFile != "" {
 		callerDir := path.Dir(caller.SourceFile)
 		var samePkg []string
@@ -101,6 +225,9 @@ func pickMatch(candidates []string, idx map[string]graph.Node, caller graph.Node
 			return samePkg[0], graph.Inferred
 		}
 	}
-	// Multi-match without disambiguation = noise. Drop.
 	return "", graph.Inferred
+}
+
+func endsWith(s, suffix string) bool {
+	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }

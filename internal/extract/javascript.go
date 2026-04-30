@@ -41,14 +41,16 @@ func (j *jsTsExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []grap
 
 	root := tree.RootNode()
 	fileID := nodeID("file", f.RelPath, "")
+	fileAttrs := map[string]any{"lang": j.lang}
 	nodes := []graph.Node{{
 		ID:         fileID,
 		Label:      f.RelPath,
 		Type:       "file",
 		SourceFile: f.RelPath,
-		Attrs:      map[string]any{"lang": j.lang},
+		Attrs:      fileAttrs,
 	}}
 	var edges []graph.Edge
+	var fileImports []JSImport
 
 	// defs: name → node id, for same-file call resolution.
 	defs := map[string]string{}
@@ -182,8 +184,13 @@ func (j *jsTsExtractor) Extract(f ingest.File, src []byte) ([]graph.Node, []grap
 			id := nodeID("import", "", impSrc)
 			nodes = append(nodes, graph.Node{ID: id, Label: impSrc, Type: "import"})
 			edges = append(edges, graph.Edge{From: fileID, To: id, Relation: "imports", Kind: graph.Extracted})
+			fileImports = append(fileImports, parseJSImports(n, src)...)
 		}
 	})
+
+	if len(fileImports) > 0 {
+		fileAttrs["imports"] = jsImportsAttr(fileImports)
+	}
 
 	// Second pass: call edges. Resolve callee against same-file defs.
 	walk(root, src, func(n *sitter.Node) {
